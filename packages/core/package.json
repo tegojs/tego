@@ -52,7 +52,7 @@
     "serve-handler": "^6.1.6",
     "winston": "^3.17.0",
     "ws": "^8.23.0",
-    "xpipe": "^1.0.8"
+    "xpipe": "^1.0.9"
   },
   "devDependencies": {
     "@types/fs-extra": "11.0.4",

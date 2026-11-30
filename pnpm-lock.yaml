@@ -423,8 +423,8 @@ importers:
         specifier: ^8.23.0
         version: 8.23.0
       xpipe:
-        specifier: ^1.0.8
-        version: 1.0.8
+        specifier: ^1.0.9
+        version: 1.0.9
     devDependencies:
       '@types/fs-extra':
         specifier: 11.0.4
@@ -8553,8 +8553,9 @@ packages:
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
 
-  xpipe@1.0.8:
-    resolution: {integrity: sha512-E2RGg3fUCxHGdbrM7FMOqHNhiiDRW/tgbftCd/K6w1ce4386QZvkgIq77EBsHdAOmNfQjtmIKwXp67Dy18s8Dg==}
+  xpipe@1.0.9:
+    resolution: {integrity: sha512-QeZTK4Eu+qA1mQNWMMITmSw1yk8N6MAOpQJFPT2DlLzAso2IP7s2soZbFXrMZglhymMrFXRhIi/ixHAEAQVG0g==}
+    engines: {node: '>=10'}
 
   xtend@4.0.2:
     resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
@@ -16271,7 +16272,7 @@ snapshots:
 
   xmlchars@2.2.0: {}
 
-  xpipe@1.0.8: {}
+  xpipe@1.0.9: {}
 
   xtend@4.0.2: {}
 
