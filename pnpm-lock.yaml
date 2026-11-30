@@ -423,8 +423,8 @@ importers:
         specifier: ^8.23.0
         version: 8.23.0
       xpipe:
-        specifier: ^1.0.8
-        version: 1.0.8
+        specifier: ^1.0.9
+        version: 1.0.9
     devDependencies:
       '@types/fs-extra':
         specifier: 11.0.4
@@ -7686,8 +7686,8 @@ packages:
     resolution: {integrity: sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==}
     engines: {node: '>=0.10.0'}
 
-  source-map-js@1.2.4:
-    resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
+  source-map-js@1.3.0:
+    resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==}
     engines: {node: '>=6.0.0'}
 
   source-map-support@0.5.21:
@@ -8480,8 +8480,9 @@ packages:
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
 
-  xpipe@1.0.8:
-    resolution: {integrity: sha512-E2RGg3fUCxHGdbrM7FMOqHNhiiDRW/tgbftCd/K6w1ce4386QZvkgIq77EBsHdAOmNfQjtmIKwXp67Dy18s8Dg==}
+  xpipe@1.0.9:
+    resolution: {integrity: sha512-QeZTK4Eu+qA1mQNWMMITmSw1yk8N6MAOpQJFPT2DlLzAso2IP7s2soZbFXrMZglhymMrFXRhIi/ixHAEAQVG0g==}
+    engines: {node: '>=10'}
 
   xtend@4.0.2:
     resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
@@ -15149,7 +15150,7 @@ snapshots:
     dependencies:
       chokidar: 3.6.0
       immutable: 4.3.9
-      source-map-js: 1.2.4
+      source-map-js: 1.3.0
     optional: true
 
   sax@1.6.1:
@@ -15379,7 +15380,7 @@ snapshots:
 
   source-map-js@1.2.1: {}
 
-  source-map-js@1.2.4:
+  source-map-js@1.3.0:
     optional: true
 
   source-map-support@0.5.21:
@@ -16171,7 +16172,7 @@ snapshots:
 
   xmlchars@2.2.0: {}
 
-  xpipe@1.0.8: {}
+  xpipe@1.0.9: {}
 
   xtend@4.0.2: {}
 
