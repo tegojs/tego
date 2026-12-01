@@ -678,8 +678,8 @@ importers:
         specifier: ^7.5.23
         version: 7.5.23
       terminal-kit:
-        specifier: ^3.1.2
-        version: 3.1.2
+        specifier: ^3.1.4
+        version: 3.1.4
       tree-kill:
         specifier: ^1.2.2
         version: 1.2.2
@@ -6288,8 +6288,8 @@ packages:
   ndarray-pack@1.2.1:
     resolution: {integrity: sha512-51cECUJMT0rUZNQa09EoKsnFeDL4x2dHRT0VR5U2H5ZgEcm95ZDWcMA5JShroXjHOejmAD/fg8+H+OvUnVXz2g==}
 
-  ndarray@1.0.19:
-    resolution: {integrity: sha512-B4JHA4vdyZU30ELBw3g7/p9bZupyew5a7tX1Y/gGeF2hafrPaQZhgrGQfsvgfYbgdFZjYwuEcnaobeM/WMW+HQ==}
+  ndarray@1.1.1:
+    resolution: {integrity: sha512-AsE8w/M2MS+0pD3nP5qbRRtJFeJJJaJ+qXZaZr0XjVGXhy6LIj2TERTlkpdK2AI3WufoOP+pwPk3q2ilAJcZ9g==}
 
   ndjson@2.0.0:
     resolution: {integrity: sha512-nGl7LRGrzugTtaFcJMhLbpzJM6XdivmbkdlaGcrk/LXg2KL/YBC6z1g70xh0/al+oFuVFP8N8kiWRucmeEH/qQ==}
@@ -7864,8 +7864,8 @@ packages:
   string-convert@0.2.1:
     resolution: {integrity: sha512-u/1tdPl4yQnPBjnVrmdLo9gtuLvELKsAoRapekWggdiQNvvvum+jYF329d84NAa660KQw7pB2n36KrIKVoXa3A==}
 
-  string-kit@0.19.2:
-    resolution: {integrity: sha512-o5rhsZy4WS76+uMc4fkcQYM7dcdxe8wKCoLeLqCcGZxbUmtawkBE8G0JS6ooBnBOy+j1MpZ1IgWIuojIr71vPw==}
+  string-kit@0.19.5:
+    resolution: {integrity: sha512-MqNWtQQw6xMFbOSa26HfyS5uyDu1tR4OEPz44VDP6JWa/S0E0N11uw8CXrPt5hme/tBXRp5AmoIvFl5B9lt7PA==}
     engines: {node: '>=14.15.0'}
 
   string-length@4.0.2:
@@ -7973,8 +7973,8 @@ packages:
     resolution: {integrity: sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==}
     engines: {node: '>=18'}
 
-  terminal-kit@3.1.2:
-    resolution: {integrity: sha512-ro2FyU4A+NwA74DLTYTnoCFYuFpgV1aM07IS6MPrJeajoI2hwF44EdUqjoTmKEl6srYDWtbVkc/b1C16iUnxFQ==}
+  terminal-kit@3.1.4:
+    resolution: {integrity: sha512-0BfyIa7pY69E+UgV0P655uNk2rjp2eWTA0uZCTMlGzyrgcrH7kO6yZDGdHqB2vNF5uEjQ5+6ZilHfGtzrhLQNg==}
     engines: {node: '>=16.13.0'}
 
   terser@5.43.1:
@@ -8095,8 +8095,8 @@ packages:
     resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
     hasBin: true
 
-  tree-kit@0.8.8:
-    resolution: {integrity: sha512-L7zwpXp0/Nha6mljVcVOnhhxuCkFRWmt26wza3TKnyMBewid4F2vyiVdcSsw41ZoG1Wj+3lM48Er9lhttbxfLA==}
+  tree-kit@0.8.10:
+    resolution: {integrity: sha512-mwuV3lHL+utI9z7vxah/27wrMJprx925xhkw1N4KuGa1dqIi0DLHWfXJpHEyR+ZI0Ij80zN58ztiGp3KlH0wtw==}
     engines: {node: '>=16.13.0'}
 
   treeverse@3.0.0:
@@ -9067,7 +9067,7 @@ snapshots:
   '@cronvel/get-pixels@3.4.1':
     dependencies:
       jpeg-js: 0.4.4
-      ndarray: 1.0.19
+      ndarray: 1.1.1
       ndarray-pack: 1.2.1
       node-bitmap: 0.0.1
       omggif: 1.0.10
@@ -13789,9 +13789,9 @@ snapshots:
   ndarray-pack@1.2.1:
     dependencies:
       cwise-compiler: 1.1.3
-      ndarray: 1.0.19
+      ndarray: 1.1.1
 
-  ndarray@1.0.19:
+  ndarray@1.1.1:
     dependencies:
       iota-array: 1.0.0
       is-buffer: 1.1.6
@@ -15579,7 +15579,7 @@ snapshots:
 
   string-convert@0.2.1: {}
 
-  string-kit@0.19.2: {}
+  string-kit@0.19.5: {}
 
   string-length@4.0.2:
     dependencies:
@@ -15717,16 +15717,16 @@ snapshots:
       minizlib: 3.1.0
       yallist: 5.0.0
 
-  terminal-kit@3.1.2:
+  terminal-kit@3.1.4:
     dependencies:
       '@cronvel/get-pixels': 3.4.1
       chroma-js: 2.6.0
       lazyness: 1.2.0
-      ndarray: 1.0.19
+      ndarray: 1.1.1
       nextgen-events: 1.5.3
       seventh: 0.9.4
-      string-kit: 0.19.2
-      tree-kit: 0.8.8
+      string-kit: 0.19.5
+      tree-kit: 0.8.10
 
   terser@5.43.1:
     dependencies:
@@ -15833,7 +15833,7 @@ snapshots:
 
   tree-kill@1.2.2: {}
 
-  tree-kit@0.8.8: {}
+  tree-kit@0.8.10: {}
 
   treeverse@3.0.0: {}
 
