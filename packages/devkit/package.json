@@ -63,7 +63,7 @@
     "semver": "^7.8.6",
     "simple-git": "^3.28.0",
     "tar": "^7.5.23",
-    "terminal-kit": "^3.1.2",
+    "terminal-kit": "^3.1.4",
     "tree-kill": "^1.2.2",
     "tsconfig-paths": "^4.2.0",
     "tsup": "^8.5.0",
