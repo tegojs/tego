@@ -51,7 +51,7 @@
     "semver": "7.8.6",
     "serve-handler": "^6.1.6",
     "winston": "^3.17.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "xpipe": "^1.0.9"
   },
   "devDependencies": {
