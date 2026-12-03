@@ -73,7 +73,7 @@
     "sqlite3": "5.1.7",
     "tar": "7.5.23",
     "umzug": "3.8.2",
-    "winston": "3.17.0",
+    "winston": "3.19.0",
     "winston-daily-rotate-file": "^5.0.0"
   },
   "devDependencies": {
