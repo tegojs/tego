@@ -862,7 +862,7 @@ const generateFakerData = (collectionSetting: CollectionSetting) => {
     number: () => faker.number.int(),
     percent: () => faker.number.float(),
     password: () => faker.internet.password(),
-    color: () => faker.internet.color(),
+    color: () => faker.color.rgb(),
     icon: () => 'checkcircleoutlined',
     datetime: () => faker.date.anytime({ refDate: '2023-09-21T00:00:00.000Z' }),
     time: () => '00:00:00',
