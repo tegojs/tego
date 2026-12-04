@@ -72,7 +72,7 @@
     "sequelize": "6.37.8",
     "sqlite3": "5.1.7",
     "tar": "7.5.23",
-    "umzug": "3.8.2",
+    "umzug": "3.8.3",
     "winston": "3.19.0",
     "winston-daily-rotate-file": "^5.0.0"
   },
