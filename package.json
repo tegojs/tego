@@ -41,7 +41,7 @@
     ]
   },
   "devDependencies": {
-    "@commitlint/cli": "^19.8.1",
+    "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.4",
     "@commitlint/prompt-cli": "^19.8.1",
     "@ianvs/prettier-plugin-sort-imports": "^4.7.0",
