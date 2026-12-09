@@ -36,7 +36,7 @@
     "@hapi/topo": "^6.0.2",
     "@inquirer/prompts": "^7.8.6",
     "@npmcli/arborist": "^10.0.5",
-    "@pnpm/workspace.find-packages": "^1.1.12",
+    "@pnpm/workspace.find-packages": "^1000.0.65",
     "@rsbuild/core": "^2.3.2",
     "@rsbuild/plugin-less": "^2.0.1",
     "@rsbuild/plugin-react": "^2.1.1",

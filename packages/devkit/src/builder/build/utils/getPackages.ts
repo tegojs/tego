@@ -61,7 +61,7 @@ export async function getPackages(pkgs: string[]) {
     },
   });
 
-  const packages = allProjects.filter((pkg) => packagePaths.includes(toUnixPath(pkg.dir)));
+  const packages = allProjects.filter((pkg) => packagePaths.includes(toUnixPath(pkg.rootDir)));
 
   return sortPackages(packages);
 }
@@ -70,7 +70,7 @@ export async function getPackages(pkgs: string[]) {
 export function sortPackages(packages: Project[]): Project[] {
   const sorter = new Topo.Sorter<Project>();
   for (const pkg of packages) {
-    const pkgJson = fs.readJsonSync(`${pkg.dir}/package.json`);
+    const pkgJson = fs.readJsonSync(`${pkg.rootDir}/package.json`);
     const after = Object.keys({ ...pkgJson.dependencies, ...pkgJson.devDependencies, ...pkgJson.peerDependencies });
     sorter.add(pkg, { after, group: pkg.manifest.name });
   }

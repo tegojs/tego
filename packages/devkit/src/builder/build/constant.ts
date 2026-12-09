@@ -44,7 +44,7 @@ export const getCjsPackages = (packages: Project[]) =>
   packages
     .filter((item) => !item.manifest.name?.match(PATTERN_PLUGIN))
     .filter((item) => !item.manifest.name?.match(PATTERN_MODULE))
-    .filter((item) => !CJS_EXCLUDE_PACKAGES.includes(item.dir));
+    .filter((item) => !CJS_EXCLUDE_PACKAGES.includes(item.rootDir));
 
 // tar
 export const tarIncludesFiles = ['package.json', 'README.md', 'LICENSE', 'dist', '!node_modules', '!src'];
