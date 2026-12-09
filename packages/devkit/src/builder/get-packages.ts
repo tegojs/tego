@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import Topo from '@hapi/topo';
-import { findWorkspacePackages, type Project } from '@pnpm/workspace.find-packages';
+import { findWorkspacePackages } from '@pnpm/workspace.find-packages';
 import fg from 'fast-glob';
 import fs from 'fs-extra';
 
@@ -62,19 +62,23 @@ export async function getPackages(pkgs: string[]) {
     },
   });
 
-  const packages = allProjects.filter((pkg) => packagePaths.includes(toUnixPath(pkg.dir)));
+  const packages = allProjects
+    .filter((pkg) => packagePaths.includes(toUnixPath(pkg.rootDir)))
+    .flatMap((pkg): IProject[] => {
+      const name = pkg.manifest.name;
+      return name ? [{ dir: toUnixPath(pkg.rootDir), manifest: { name } }] : [];
+    });
 
   return sortPackages(packages);
 }
 
 // make sure the order of packages is correct
-export function sortPackages(packages: Project[]): IProject[] {
+export function sortPackages(packages: IProject[]): IProject[] {
   const sorter = new Topo.Sorter<IProject>();
   for (const pkg of packages) {
     const pkgJson = fs.readJsonSync(`${pkg.dir}/package.json`);
     const after = Object.keys({ ...pkgJson.dependencies, ...pkgJson.devDependencies, ...pkgJson.peerDependencies });
-    // FIXME 理应在最初的时候转成 IProject，而不是排序的时候
-    sorter.add(pkg as IProject, { after, group: pkg.manifest.name });
+    sorter.add(pkg, { after, group: pkg.manifest.name });
   }
   return sorter.nodes;
 }
