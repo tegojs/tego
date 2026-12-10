@@ -22,7 +22,7 @@ describe('app destroy', () => {
   });
   test('installs and upgrades plugin field migration via commands', async () => {
     app = mockServer({ plugins: [ApplicationPluginsFooPlugin] });
-    await app.runCommand('install', ['-f']);
+    await app.runCommand('install', '-f');
     await app.runCommand('upgrade');
     const exists = await app.db.getCollection('applicationPlugins').getField('foo').existsInDb();
     expect(exists).toBeTruthy();

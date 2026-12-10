@@ -48,7 +48,7 @@
     "@vercel/ncc": "^0.45.0",
     "@vitejs/plugin-react": "^5.2.0",
     "chalk": "^6.0.1",
-    "commander": "^12.1.0",
+    "commander": "^15.1.0",
     "dotenv": "18.0.10",
     "execa": "^8.0.1",
     "fast-glob": "^3.3.3",
