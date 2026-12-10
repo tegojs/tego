@@ -31,7 +31,7 @@
     "@types/ini": "^4.1.1",
     "async-mutex": "^0.5.0",
     "axios": "0.29.0",
-    "commander": "^9.5.0",
+    "commander": "^15.1.0",
     "compression": "^1.8.1",
     "cron-parser": "^5.5.0",
     "dayjs": "1.11.13",
