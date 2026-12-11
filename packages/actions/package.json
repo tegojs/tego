@@ -28,6 +28,6 @@
     "@types/lodash": "^4.17.20",
     "koa-bodyparser": "^4.4.1",
     "qs": "^6.17.1",
-    "supertest": "^7.1.4"
+    "supertest": "^7.3.2"
   }
 }

@@ -28,9 +28,9 @@
     "@types/koa": "^3.0.3",
     "@types/koa-bodyparser": "^4.3.12",
     "@types/lodash": "^4.17.20",
-    "@types/supertest": "^6.0.3",
+    "@types/supertest": "^7.2.1",
     "koa": "^3.3.0",
     "koa-bodyparser": "4.4.1",
-    "supertest": "^7.1.4"
+    "supertest": "^7.3.2"
   }
 }

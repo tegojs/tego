@@ -26,6 +26,6 @@
     "@types/node": "20.17.10",
     "koa": "^3.3.0",
     "koa-bodyparser": "^4.4.1",
-    "supertest": "^7.1.4"
+    "supertest": "^7.3.2"
   }
 }
