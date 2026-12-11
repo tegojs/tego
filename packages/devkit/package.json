@@ -38,7 +38,7 @@
     "@npmcli/arborist": "^10.0.5",
     "@pnpm/workspace.find-packages": "^1000.0.65",
     "@rsbuild/core": "^2.3.2",
-    "@rsbuild/plugin-less": "^2.0.1",
+    "@rsbuild/plugin-less": "^2.2.0",
     "@rsbuild/plugin-react": "^2.1.1",
     "@rslib/core": "^1.0.7",
     "@tachybase/test": "workspace:*",
