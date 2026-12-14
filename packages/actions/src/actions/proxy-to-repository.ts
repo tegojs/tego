@@ -7,8 +7,13 @@ export function proxyToRepository(paramKeys: string[], repositoryMethod: string)
   return async function (ctx: Context, next) {
     const repository = getRepositoryFromParams(ctx);
 
-    const callObj = lodash.pick(ctx.action.params, paramKeys);
-    callObj.context = ctx;
+    const callObj = {
+      ...lodash.pick(ctx.action.params, paramKeys),
+      ...(repositoryMethod === 'findOne' && ctx.state?.repositoryQueryOptions?.include
+        ? { include: ctx.state.repositoryQueryOptions.include }
+        : {}),
+      context: ctx,
+    };
 
     ctx.body = await repository[repositoryMethod](callObj);
 

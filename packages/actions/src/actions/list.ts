@@ -13,6 +13,11 @@ function totalPage(total, pageSize): number {
 
 const MAX_ASSOCIATION_SORT_DEPTH = 2;
 
+function repositoryQueryOptions(ctx: Context) {
+  const include = ctx.state?.repositoryQueryOptions?.include;
+  return include ? { include } : {};
+}
+
 function findArgs(ctx: Context) {
   const resourceName = ctx.action.resourceName;
   const params = ctx.action.params;
@@ -70,7 +75,7 @@ function findArgs(ctx: Context) {
   }
   const { tree, fields, filter, appends, except, sort } = params;
 
-  return { tree, filter, fields, appends, except, sort };
+  return { ...repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
 }
 
 async function listWithPagination(ctx: Context) {
@@ -104,6 +109,7 @@ async function listWithPagination(ctx: Context) {
     if (Object.entries(params).length) {
       const getParent = async (filter = {}) => {
         const data = await repository.find({
+          ...repositoryQueryOptions(ctx),
           filter: filter,
         });
         dataIds = data.map((item) => item.id);
@@ -159,6 +165,7 @@ async function listWithPagination(ctx: Context) {
         },
       };
       const [rows, count] = await repository.findAndCount({
+        ...repositoryQueryOptions(ctx),
         filter: where,
         appends: options.appends || [],
       });

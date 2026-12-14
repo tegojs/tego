@@ -7,6 +7,11 @@ function totalPage(total, pageSize): number {
   return Math.ceil(total / pageSize);
 }
 
+function repositoryQueryOptions(ctx: Context) {
+  const include = ctx.state?.repositoryQueryOptions?.include;
+  return include ? { include } : {};
+}
+
 function findArgs(ctx: Context) {
   const resourceName = ctx.action.resourceName;
   const params = ctx.action.params;
@@ -24,7 +29,7 @@ function findArgs(ctx: Context) {
 
   const { tree, fields, filter, appends, except, sort } = params;
 
-  return { tree, filter, fields, appends, except, sort };
+  return { ...repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
 }
 
 async function listWithPagination(ctx: Context) {

@@ -7,7 +7,15 @@ export function proxyToRepository(paramKeys: string[] | ((ctx: any) => object), 
   return async function (ctx, next) {
     const repository = getRepositoryFromParams(ctx);
     const callObj =
-      typeof paramKeys === 'function' ? paramKeys(ctx) : { ...lodash.pick(ctx.action.params, paramKeys), context: ctx };
+      typeof paramKeys === 'function'
+        ? paramKeys(ctx)
+        : {
+            ...lodash.pick(ctx.action.params, paramKeys),
+            ...(repositoryMethod === 'findOne' && ctx.state?.repositoryQueryOptions?.include
+              ? { include: ctx.state.repositoryQueryOptions.include }
+              : {}),
+            context: ctx,
+          };
     const dataSource: DataSource = ctx.dataSource;
 
     if (!repository[repositoryMethod]) {
