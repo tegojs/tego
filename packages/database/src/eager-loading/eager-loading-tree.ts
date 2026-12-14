@@ -363,12 +363,18 @@ export class EagerLoadingTree {
           const parentInstancesForeignKeyValues = node.parent.instances.map((instance) => instance.get(foreignKey));
 
           const collection = this.db.modelCollection.get(node.model);
+          let where: any = {
+            [association.targetKey]: parentInstancesForeignKeyValues,
+          };
+          if (node.where) {
+            where = {
+              [Op.and]: [where, node.where],
+            };
+          }
 
           instances = await node.model.findAll({
             transaction,
-            where: {
-              [association.targetKey]: parentInstancesForeignKeyValues,
-            },
+            where,
             attributes: node.attributes,
           });
 
@@ -430,6 +436,7 @@ export class EagerLoadingTree {
           instances = await node.model.findAll({
             transaction,
             attributes: node.attributes,
+            ...(node.where ? { where: node.where } : {}),
             include: [
               {
                 association: pivotAssoc,

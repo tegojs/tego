@@ -373,6 +373,51 @@ describe('Eager loading tree', () => {
     expect(p1User.get('name')).toBe('u1');
   });
 
+  it('should apply the target filter when loading belongs to associations', async () => {
+    const Post = db.collection({
+      name: 'posts',
+      fields: [
+        { type: 'string', name: 'title' },
+        { type: 'belongsTo', name: 'user' },
+      ],
+    });
+
+    const User = db.collection({
+      name: 'users',
+      fields: [{ type: 'string', name: 'name' }],
+    });
+
+    await db.sync();
+
+    await Post.repository.create({
+      values: [
+        { title: 'p1', user: { name: 'u1' } },
+        { title: 'p2', user: { name: 'u2' } },
+      ],
+    });
+
+    const findOptions = Post.repository.buildQueryOptions({
+      appends: ['user'],
+    });
+    findOptions.include[0].where = { name: 'u2' };
+    findOptions.include[0].required = false;
+
+    const eagerLoadingTree = EagerLoadingTree.buildFromSequelizeOptions({
+      model: Post.model,
+      rootAttributes: findOptions.attributes,
+      includeOption: findOptions.include,
+      db,
+      rootQueryOptions: findOptions,
+    });
+
+    await eagerLoadingTree.load();
+
+    const p1 = eagerLoadingTree.root.instances.find((item) => item.get('title') === 'p1');
+    const p2 = eagerLoadingTree.root.instances.find((item) => item.get('title') === 'p2');
+    expect(p1.get('user')).toBeNull();
+    expect(p2.get('user').get('name')).toBe('u2');
+  });
+
   it('should load belongs to many', async () => {
     const Post = db.collection({
       name: 'posts',
@@ -442,6 +487,49 @@ describe('Eager loading tree', () => {
     expect(p2Tags).toBeDefined();
     expect(p2Tags.length).toBe(2);
     expect(p2Tags.map((t) => t.get('name'))).toEqual(['t2', 't3']);
+  });
+
+  it('should apply the target filter when loading belongs to many associations', async () => {
+    const Post = db.collection({
+      name: 'posts',
+      fields: [
+        { type: 'string', name: 'title' },
+        { type: 'belongsToMany', name: 'tags' },
+      ],
+    });
+
+    const Tag = db.collection({
+      name: 'tags',
+      fields: [{ type: 'string', name: 'name' }],
+    });
+
+    await db.sync();
+
+    const tags = await Tag.repository.create({
+      values: [{ name: 't1' }, { name: 't2' }, { name: 't3' }],
+    });
+    await Post.repository.create({
+      values: [{ title: 'p1', tags: [{ id: tags[0].id }, { id: tags[1].id }] }],
+    });
+
+    const findOptions = Post.repository.buildQueryOptions({
+      appends: ['tags'],
+    });
+    findOptions.include[0].where = { name: 't2' };
+    findOptions.include[0].required = false;
+
+    const eagerLoadingTree = EagerLoadingTree.buildFromSequelizeOptions({
+      model: Post.model,
+      rootAttributes: findOptions.attributes,
+      includeOption: findOptions.include,
+      db,
+      rootQueryOptions: findOptions,
+    });
+
+    await eagerLoadingTree.load();
+
+    const p1 = eagerLoadingTree.root.instances.find((item) => item.get('title') === 'p1');
+    expect(p1.get('tags').map((tag) => tag.get('name'))).toEqual(['t2']);
   });
 
   it('should build eager loading tree', async () => {
