@@ -6,6 +6,7 @@ export async function count(ctx: Context, next) {
   const { filter } = ctx.action.params;
 
   const count = await repository.count({
+    ...(ctx.state?.repositoryQueryOptions?.include ? { include: ctx.state.repositoryQueryOptions.include } : {}),
     filter,
     context: ctx,
   });

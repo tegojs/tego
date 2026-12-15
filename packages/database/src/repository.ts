@@ -95,7 +95,7 @@ export type AssociationKeysToBeUpdate = string[];
 
 export type Values = any;
 
-export type CountOptions = Omit<SequelizeCountOptions, 'distinct' | 'where' | 'include'> &
+export type CountOptions = Omit<SequelizeCountOptions, 'distinct' | 'where'> &
   Transactionable & {
     filter?: Filter;
     context?: any;
@@ -325,9 +325,11 @@ export class Repository<TModelAttributes extends {} = any, TCreationAttributes e
     const transaction = await this.getTransaction(options);
 
     if (countOptions?.filter) {
+      const parsed = this.parseFilter(countOptions.filter, countOptions);
       options = {
         ...options,
-        ...this.parseFilter(countOptions.filter, countOptions),
+        ...parsed,
+        include: [...(parsed.include || []), ...lodash.castArray(options['include'] || [])],
       };
     }
 
