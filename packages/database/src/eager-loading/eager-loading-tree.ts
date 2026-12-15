@@ -4,7 +4,6 @@ import { Association, HasOne, HasOneOptions, Includeable, Model, ModelStatic, Op
 import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
 import { OptionsParser } from '../options-parser';
-import { AdjacencyListRepository } from '../repositories/tree-repository/adjacency-list-repository';
 import SortParser from '../sort-parser';
 
 type IncludeType = {
@@ -67,8 +66,17 @@ interface EagerLoadingNode {
   instances?: Array<Model>;
   order?: any;
   where?: any;
+  through?: any;
+  filterIncludes?: Includeable[];
   inspectInheritAttribute?: boolean;
   includeOptions?: any;
+}
+
+function requiredIncludes(includes: any[] = []): Includeable[] {
+  return lodash
+    .castArray(includes)
+    .filter((include) => include.required === true || (include.required !== false && include.where))
+    .map((include) => ({ ...include, attributes: [], include: requiredIncludes(include.include) }));
 }
 
 const pushAttribute = (node, attribute) => {
@@ -164,7 +172,9 @@ export class EagerLoadingTree {
           rawAttributes: lodash.cloneDeep(include.attributes),
           attributes: lodash.cloneDeep(include.attributes),
           parent: eagerLoadingTreeParent,
-          where: include.where,
+          where: association.scope ? { [Op.and]: [include.where || {}, association.scope] } : include.where,
+          through: include.through,
+          filterIncludes: requiredIncludes(include.include),
           children: [],
           includeOption: include.options || {},
         });
@@ -227,7 +237,8 @@ export class EagerLoadingTree {
 
         const includeForFilter = rootInclude.filter((include) => {
           return (
-            Object.keys(include.where || {}).length > 0 ||
+            include.required === true ||
+            Reflect.ownKeys(include.where || {}).length > 0 ||
             JSON.stringify(this.rootQueryOptions?.filter)?.includes(include.association)
           );
         });
@@ -274,6 +285,7 @@ export class EagerLoadingTree {
             transaction,
           });
         } else {
+          const primaryKey = node.model.primaryKeyAttribute;
           const primaryKeyField = node.model.primaryKeyField || node.model.primaryKeyAttribute;
 
           if (!primaryKeyField) {
@@ -286,17 +298,17 @@ export class EagerLoadingTree {
             await node.model.findAll({
               ...this.rootQueryOptions,
               includeIgnoreAttributes: false,
-              attributes: [primaryKeyField],
+              attributes: [primaryKey],
               group,
               transaction,
               include: includeForAll,
             } as any)
           ).map((row) => {
-            return { row, pk: row[primaryKeyField] };
+            return { row, pk: row.get(primaryKey) };
           });
 
           const findOptions = {
-            where: { [primaryKeyField]: ids.map((i) => i.pk) },
+            where: { [primaryKey]: ids.map((i) => i.pk) },
             attributes: node.attributes,
           };
 
@@ -351,6 +363,7 @@ export class EagerLoadingTree {
           const findOptions = {
             where,
             attributes: node.attributes,
+            include: node.filterIncludes,
             order: params.order || orderOption(association),
             transaction,
           };
@@ -362,7 +375,6 @@ export class EagerLoadingTree {
           const foreignKey = association.foreignKey;
           const parentInstancesForeignKeyValues = node.parent.instances.map((instance) => instance.get(foreignKey));
 
-          const collection = this.db.modelCollection.get(node.model);
           let where: any = {
             [association.targetKey]: parentInstancesForeignKeyValues,
           };
@@ -376,46 +388,44 @@ export class EagerLoadingTree {
             transaction,
             where,
             attributes: node.attributes,
+            include: node.filterIncludes,
           });
 
           // load parent instances recursively
           if (node.includeOption.recursively && instances.length > 0) {
             const targetKey = association.targetKey;
-            const sql = AdjacencyListRepository.queryParentSQL({
-              db: this.db,
-              collection,
-              foreignKey,
-              targetKey,
-              nodeIds: instances.map((instance) => instance.get(targetKey)),
-            });
-
-            const results = await this.db.sequelize.query(sql, {
-              type: 'SELECT',
-              transaction,
-            });
-
-            const parentInstances = await node.model.findAll({
-              transaction,
-              where: {
-                [association.targetKey]: results.map((result) => result[targetKey]),
-              },
-              attributes: node.attributes,
-            });
-
-            const setInstanceParent = (instance) => {
-              const parentInstance = parentInstances.find(
-                (parentInstance) => parentInstance.get(targetKey) === instance.get(foreignKey),
+            const parents = new Map(instances.map((instance) => [instance.get(targetKey), instance]));
+            const visited = new Set(parents.keys());
+            let pending = instances;
+            // Authorize each ancestor and let the ORM escape keys, including string primary keys.
+            while (pending.length) {
+              const keys = [...new Set(pending.map((instance) => instance.get(foreignKey)))].filter(
+                (key) => key != null && !visited.has(key),
               );
-              if (!parentInstance) {
-                return;
-              }
-
-              setInstanceParent(parentInstance);
-              instance[association.as] = instance.dataValues[association.as] = parentInstance;
-            };
-
+              if (!keys.length) break;
+              keys.forEach((key) => visited.add(key));
+              pending = await node.model.findAll({
+                transaction,
+                where: { [Op.and]: [{ [targetKey]: keys }, node.where || {}] },
+                attributes: node.attributes,
+                include: node.filterIncludes,
+              });
+              pending.forEach((instance) => parents.set(instance.get(targetKey), instance));
+            }
             for (const instance of instances) {
-              setInstanceParent(instance);
+              const path = new Set([instance.get(targetKey)]);
+              let child = instance;
+              while (child) {
+                const parent = parents.get(child.get(foreignKey));
+                if (!parent || path.has(parent.get(targetKey))) break;
+                path.add(parent.get(targetKey));
+                const ancestor = node.model.build(lodash.omit(parent.dataValues, [association.as]), {
+                  isNewRecord: false,
+                  raw: true,
+                });
+                child[association.as] = child.dataValues[association.as] = ancestor;
+                child = ancestor;
+              }
             }
           }
         }
@@ -438,11 +448,10 @@ export class EagerLoadingTree {
             attributes: node.attributes,
             ...(node.where ? { where: node.where } : {}),
             include: [
+              ...node.filterIncludes,
               {
                 association: pivotAssoc,
-                where: {
-                  [association.foreignKey]: foreignKeyValues,
-                },
+                where: { [Op.and]: [{ [association.foreignKey]: foreignKeyValues }, node.through?.where || {}] },
               },
             ],
             order: params.order || orderOption(association),
@@ -453,7 +462,7 @@ export class EagerLoadingTree {
       node.instances = instances;
 
       for (const child of node.children) {
-        const modelPrimaryKey = node.model.primaryKeyField || node.model.primaryKeyAttribute;
+        const modelPrimaryKey = node.model.primaryKeyAttribute;
         const nodeIds = instances.map((instance) => instance.get(modelPrimaryKey));
         await loadRecursive(child, nodeIds);
       }

@@ -1,0 +1,114 @@
+import { registerActions } from '@tachybase/actions';
+
+import { list as dataSourceList } from '../../../data-source/src/default-actions/list';
+import { proxyToRepository } from '../../../data-source/src/default-actions/proxy-to-repository';
+import { mockServer } from './';
+
+describe.each(['main', 'data-source'])('trusted association query options (%s)', (entry) => {
+  let app: ReturnType<typeof mockServer>;
+  let required: boolean;
+
+  beforeEach(async () => {
+    required = false;
+    app = mockServer();
+    registerActions(app);
+    if (entry === 'data-source') {
+      app.actions({
+        list: dataSourceList,
+        get: proxyToRepository(['filterByTk', 'filter', 'fields', 'appends', 'except'], 'findOne'),
+      });
+    }
+    app.collection({
+      name: 'authors',
+      fields: [{ name: 'tenantId', type: 'string' }],
+    });
+    const posts = app.collection({
+      name: 'posts',
+      fields: [
+        { name: 'title', type: 'string' },
+        { name: 'author', type: 'belongsTo', target: 'authors' },
+      ],
+    });
+    await app.db.sync();
+    await app.db.getCollection('authors').model.bulkCreate([
+      { id: 1, tenantId: 'A' },
+      { id: 2, tenantId: 'B' },
+    ]);
+    await posts.model.bulkCreate([
+      { id: 1, title: 'first', authorId: 1 },
+      { id: 2, title: "x' OR 1=1 --", authorId: 2 },
+      { id: 3, title: 'third', authorId: 1 },
+    ]);
+    app.resourcer.use(async (ctx, next) => {
+      ctx.dataSource = {
+        name: 'external',
+        collectionManager: {
+          getCollection: (name) => app.db.getCollection(name),
+          getRepository: (name, sourceId) => app.db.getRepository(name, sourceId),
+        },
+      };
+      ctx.state.repositoryQueryOptions = {
+        filter: { title: 'not a trusted root constraint' },
+        include: [{ association: 'author', where: { tenantId: 'A' }, required }],
+      };
+      await next();
+    });
+  });
+
+  afterEach(async () => {
+    await app.destroy();
+  });
+
+  it('keeps roots and hides targets in paginated, unpaginated and detail reads', async () => {
+    const resource = app.agent().resource('posts');
+    const params = { appends: ['author'], sort: ['id'], filter: { title: { $ne: 'absent' } } };
+    const page = await resource.list({ ...params, page: 2, pageSize: 1 });
+    expect(page.status).toBe(200);
+    expect(page.body.count).toBe(3);
+    expect(page.body.rows.map((row) => row.id)).toEqual([2]);
+    expect(page.body.rows[0].author).toBeNull();
+    const all = await resource.list({ ...params, paginate: false });
+    expect(all.status).toBe(200);
+    expect(all.body.map((row) => row.author?.tenantId ?? null)).toEqual(['A', null, 'A']);
+    const detail = await resource.get({ filterByTk: 2, appends: ['author'] });
+    expect(detail.status).toBe(200);
+    expect(detail.body.author).toBeNull();
+  });
+
+  it('retains trusted required includes in pagination counts and count actions', async () => {
+    required = true;
+    const params = { filter: { title: { $ne: 'absent' } }, appends: ['author'], sort: ['id'] };
+    const page = await app
+      .agent()
+      .resource('posts')
+      .list({ ...params, page: 2, pageSize: 1 });
+    expect(page.status).toBe(200);
+    expect(page.body.count).toBe(2);
+    expect(page.body.rows.map((row) => row.id)).toEqual([3]);
+    if (entry === 'main') {
+      const count = await app.agent().resource('posts').count({ filter: params.filter });
+      expect(count.status).toBe(200);
+      expect(count.body).toBe(2);
+    }
+  });
+
+  it('ignores query-owned include/options and treats SQL-looking filters as data', async () => {
+    const params = {
+      filter: { title: "x' OR 1=1 --" },
+      appends: ['author'],
+      include: [{ association: 'author', where: { tenantId: 'B' } }],
+      repositoryQueryOptions: { include: [{ association: 'author', where: { tenantId: 'B' } }] },
+    };
+    const list = await app.agent().resource('posts').list(params);
+    expect(list.status).toBe(200);
+    expect(list.body.rows.map((row) => row.id)).toEqual([2]);
+    expect(list.body.rows[0].author).toBeNull();
+    const detail = await app
+      .agent()
+      .resource('posts')
+      .get({ ...params, filterByTk: 2 });
+    expect(detail.status).toBe(200);
+    expect(detail.body.author).toBeNull();
+    expect(await app.db.getRepository('posts').count()).toBe(3);
+  });
+});

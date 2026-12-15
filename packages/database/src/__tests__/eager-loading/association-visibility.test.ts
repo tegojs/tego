@@ -1,0 +1,229 @@
+import Database, { mockDatabase } from '@tachybase/database';
+
+import { Op } from 'sequelize';
+
+describe('association visibility across query phases', () => {
+  let db: Database;
+
+  beforeEach(async () => {
+    db = mockDatabase();
+    await db.clean({ drop: true });
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  async function setup(mappedKeys = false) {
+    const primaryKey = (field: string) =>
+      mappedKeys ? [{ name: 'id', type: 'bigInt', primaryKey: true, autoIncrement: true, field }] : [];
+    const owners = db.collection({
+      name: 'owners',
+      autoGenId: !mappedKeys,
+      fields: [...primaryKey('owner_pk'), { type: 'string', name: 'tenantId' }],
+    });
+    const targets = db.collection({
+      name: 'targets',
+      autoGenId: !mappedKeys,
+      fields: [
+        ...primaryKey('target_pk'),
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'owner', target: 'owners' },
+      ],
+    });
+    const sources = db.collection({
+      name: 'sources',
+      autoGenId: !mappedKeys,
+      fields: [
+        ...primaryKey('source_pk'),
+        { type: 'string', name: 'name' },
+        { type: 'belongsTo', name: 'target', target: 'targets' },
+        { type: 'belongsToMany', name: 'targets', target: 'targets', through: 'links' },
+      ],
+    });
+    await db.sync();
+    await owners.model.bulkCreate([
+      { id: 1, tenantId: 'A' },
+      { id: 2, tenantId: 'B' },
+    ]);
+    await targets.model.bulkCreate([
+      { id: 1, tenantId: 'A', ownerId: 2 },
+      { id: 2, tenantId: 'B', ownerId: 1 },
+      { id: 3, tenantId: 'A', ownerId: 1 },
+    ]);
+    await sources.repository.create({
+      values: [
+        { id: 1, name: 'one', targetId: 1, targets: [1, 2, 3] },
+        { id: 2, name: 'two', targetId: 2, targets: [2] },
+        { id: 3, name: 'three', targetId: 3, targets: [1, 3] },
+      ],
+    });
+    return { sources, targets };
+  }
+
+  it.each(['target', 'targets'])(
+    'preserves optional %s filters and nested visibility during paging',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { name: { $ne: 'absent' } },
+        include: [
+          {
+            association,
+            required: false,
+            where: { [Op.and]: [{ tenantId: 'A' }] },
+            include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }],
+          },
+        ],
+        appends: [association, `${association}.owner`],
+        sort: ['id'],
+        limit: 1,
+        offset: 1,
+      };
+      const [rows, count] = await sources.repository.findAndCount(options);
+      expect(count).toBe(3);
+      expect(rows.map((row) => row.id)).toEqual([2]);
+      expect(rows[0].get(association)).toEqual(association === 'target' ? null : []);
+      const first = await sources.repository.findOne({ ...options, offset: 0 });
+      const expanded = association === 'target' ? [first.get(association)] : first.get(association);
+      expect(expanded.map((row) => row.id)).toEqual(association === 'target' ? [1] : [1, 3]);
+      expect(expanded[0].get('owner')).toBeNull();
+    },
+  );
+
+  it.each(['target', 'targets'])(
+    'keeps required %s visibility in list and count with a root filter',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { name: { $ne: 'absent' } },
+        include: [{ association, where: { [Op.and]: [{ tenantId: 'A' }] }, required: true }],
+        appends: [association],
+        sort: ['id'],
+        limit: 1,
+      };
+      const [rows, count] = await sources.repository.findAndCount(options);
+      expect(count).toBe(2);
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect((await sources.repository.find({ ...options, offset: 1 })).map((row) => row.id)).toEqual([3]);
+    },
+  );
+
+  it.each(['target', 'targets'])(
+    'intersects a user %s filter with trusted visibility in list and count',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { [association]: { tenantId: 'B' } },
+        include: [{ association, required: true, where: { tenantId: 'A' } }],
+        appends: [association],
+      };
+      expect(await sources.repository.count(options)).toBe(0);
+      expect(await sources.repository.find(options)).toEqual([]);
+    },
+  );
+
+  it('keeps per-query many-to-many link visibility in the second query', async () => {
+    const { sources } = await setup();
+    const association = sources.model.associations.targets as any;
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['targets'],
+      include: [{ association: 'targets', required: false, through: { where: { [association.otherKey]: 3 } } }],
+    });
+    expect(row.get('targets').map((target) => target.id)).toEqual([3]);
+  });
+
+  it.each(['target', 'targets'])(
+    'keeps mapped primary keys and nested %s filters across query phases',
+    async (association) => {
+      const { sources } = await setup(true);
+      const [rows, count] = await sources.repository.findAndCount({
+        include: [
+          {
+            association,
+            required: false,
+            where: { tenantId: 'A' },
+            include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }],
+          },
+        ],
+        appends: [association, `${association}.owner`],
+        sort: ['id'],
+        limit: 1,
+      });
+      expect(count).toBe(3);
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      const targets = association === 'target' ? [rows[0].get(association)] : rows[0].get(association);
+      expect(targets.map((row) => row.id)).toEqual(association === 'target' ? [1] : [1, 3]);
+      expect(targets[0].get('owner')).toBeNull();
+    },
+  );
+
+  it.each(['target', 'targets'])('keeps the registered %s target scope in the second query', async (name) => {
+    const { sources } = await setup();
+    (sources.model.associations[name] as any).scope = { tenantId: 'A' };
+    const row = await sources.repository.findOne({ filterByTk: 2, appends: [name] });
+    expect(row.get(name)).toEqual(name === 'target' ? null : []);
+  });
+
+  it.each(['target', 'targets'])('keeps required nested predicates when reloading %s', async (association) => {
+    const { sources } = await setup();
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: [association, `${association}.owner`],
+      include: [
+        {
+          association,
+          required: false,
+          include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+        },
+      ],
+    });
+    if (association === 'target') expect(row.get(association)).toBeNull();
+    else expect(row.get(association).map((target) => target.id)).toEqual([2, 3]);
+  });
+
+  it.each([1, 'safe-key', '1) OR 1=1 --'])(
+    'filters recursive ancestors and treats key %s as data',
+    async (middleKey) => {
+      const stringKey = typeof middleKey === 'string';
+      const categories = db.collection({
+        name: 'categories',
+        autoGenId: !stringKey,
+        fields: [
+          ...(stringKey ? [{ name: 'id', type: 'string', primaryKey: true }] : []),
+          { type: 'string', name: 'tenantId' },
+          { type: 'belongsTo', name: 'parent', target: 'categories', foreignKey: 'parentId' },
+        ],
+      });
+      await db.sync();
+      const hidden = stringKey ? 'hidden' : 2;
+      const leaf = stringKey ? 'leaf' : 3;
+      await categories.model.create({ id: hidden, tenantId: 'B' });
+      await categories.model.create({ id: middleKey, tenantId: 'A', parentId: hidden });
+      await categories.model.create({ id: leaf, tenantId: 'A', parentId: middleKey });
+      const row = await categories.repository.findOne({
+        filterByTk: leaf,
+        appends: ['parent(recursively=true)'],
+        include: [{ association: 'parent', required: false, where: { tenantId: 'A' }, options: { recursively: true } }],
+      });
+      expect(row.parent.id).toBe(middleKey);
+      expect(row.parent.parent ?? null).toBeNull();
+      expect(await categories.repository.count()).toBe(3);
+    },
+  );
+
+  it('terminates cyclic recursive associations without publishing a cyclic result', async () => {
+    const categories = db.collection({
+      name: 'categories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'categories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    await categories.model.create({ id: 1 });
+    await categories.model.create({ id: 2, parentId: 1 });
+    await categories.model.update({ parentId: 2 }, { where: { id: 1 } });
+    const rows = await categories.repository.find({ appends: ['parent(recursively=true)'], sort: ['id'] });
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(() => JSON.stringify(rows)).not.toThrow();
+  });
+});
