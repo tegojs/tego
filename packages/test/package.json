@@ -89,7 +89,7 @@
   "types": "./lib/index.d.ts",
   "dependencies": {
     "@faker-js/faker": "10.6.0",
-    "@playwright/test": "^1.55.0",
+    "@playwright/test": "^1.66.0",
     "@tachybase/database": "workspace:*",
     "@tachybase/globals": "workspace:*",
     "@tachybase/schema": "workspace:*",
