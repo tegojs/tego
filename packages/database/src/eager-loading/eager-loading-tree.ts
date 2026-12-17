@@ -440,7 +440,7 @@ export class EagerLoadingTree {
             return { row, pk: row.get(primaryKey) };
           });
 
-          const findOptions = {
+          const findOptions: any = {
             where: { [primaryKey]: ids.map((i) => i.pk) },
             attributes: node.attributes,
           };
@@ -449,10 +449,16 @@ export class EagerLoadingTree {
             findOptions['order'] = node.order;
           }
 
+          const rootWhere = this.rootQueryOptions?.where;
+          if (rootWhere) {
+            findOptions['where'] = { [Op.and]: [findOptions['where'], rootWhere] };
+          }
+
           instances = await node.model.findAll({
             ...findOptions,
+            ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
             transaction,
-            include: includeForSort,
+            include: includeForAll,
           });
         }
 

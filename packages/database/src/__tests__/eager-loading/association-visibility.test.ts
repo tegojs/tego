@@ -109,6 +109,59 @@ describe('association visibility across query phases', () => {
     },
   );
 
+  it('rechecks association eligibility when hydrating IDs selected by the first query', async () => {
+    const { sources, targets } = await setup();
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterSelection) {
+        afterSelection = false;
+        await targets.model.update({ tenantId: 'B' }, { where: { tenantId: 'A' } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(findAll).toHaveBeenCalledTimes(2);
+      expect(rows).toEqual([]);
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
+  it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
+    const { sources } = await setup();
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterSelection) {
+        afterSelection = false;
+        await sources.model.update({ name: 'now-hidden' }, { where: { id: 1 } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        filter: { name: 'one' },
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(findAll).toHaveBeenCalledTimes(2);
+      expect(rows).toEqual([]);
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
   it.each(['target', 'targets'])(
     'intersects a user %s filter with trusted visibility in list and count',
     async (association) => {

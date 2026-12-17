@@ -154,7 +154,9 @@ export class OptionsParser {
       const through = mergeThroughOptions(current.through, update.through);
       const required =
         current.required === true || update.required === true ? true : (update.required ?? current.required);
-      const nestedIncludes = current.include || update.include;
+      const currentIncludes = current.include ? lodash.castArray(current.include) : [];
+      const updateIncludes = update.include ? lodash.castArray(update.include) : [];
+      const nestedIncludes = currentIncludes.length > 0 || updateIncludes.length > 0;
 
       const next: IncludeOptionsWithPolicy = {
         ...current,
@@ -163,9 +165,7 @@ export class OptionsParser {
         where,
         ...(filterWhere ? { filterWhere } : {}),
         through,
-        ...(nestedIncludes
-          ? { include: OptionsParser.mergeIncludes([...(current.include || []), ...(update.include || [])]) }
-          : {}),
+        ...(nestedIncludes ? { include: OptionsParser.mergeIncludes([...currentIncludes, ...updateIncludes]) } : {}),
         ...(current.selectionOnly || update.selectionOnly ? { selectionOnly: true } : {}),
       };
 
