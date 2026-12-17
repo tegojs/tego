@@ -1,5 +1,17 @@
 import lodash from 'lodash';
-import { Association, HasOne, HasOneOptions, Includeable, Model, ModelStatic, Op, Transaction } from 'sequelize';
+import {
+  Association,
+  HasOne,
+  HasOneOptions,
+  Includeable,
+  IncludeOptions,
+  IncludeThroughOptions,
+  Model,
+  ModelStatic,
+  Op,
+  Transaction,
+  WhereOptions,
+} from 'sequelize';
 
 import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
@@ -65,18 +77,121 @@ interface EagerLoadingNode {
   parent?: EagerLoadingNode;
   instances?: Array<Model>;
   order?: any;
-  where?: any;
-  through?: any;
-  filterIncludes?: Includeable[];
+  where?: WhereOptions;
+  through?: IncludeThroughOptions;
+  filterIncludes?: IncludeOptions[];
   inspectInheritAttribute?: boolean;
   includeOptions?: any;
 }
 
-function requiredIncludes(includes: any[] = []): Includeable[] {
+function requiredIncludes(includes: Includeable[] = []): IncludeOptions[] {
   return lodash
     .castArray(includes)
-    .filter((include) => include.required === true || (include.required !== false && include.where))
+    .filter((include): include is IncludeOptions => {
+      if (!include || typeof include !== 'object') {
+        return false;
+      }
+
+      const includeOptions = include as IncludeOptions;
+      return includeOptions.required === true || (includeOptions.required !== false && Boolean(includeOptions.where));
+    })
     .map((include) => ({ ...include, attributes: [], include: requiredIncludes(include.include) }));
+}
+
+function findParentAliasReference(
+  value: unknown,
+  aliases: string[],
+  visited = new WeakSet<object>(),
+): string | undefined {
+  if (!value || typeof value !== 'object' || visited.has(value)) {
+    return undefined;
+  }
+
+  visited.add(value);
+
+  const expression = value as { col?: string | string[]; val?: string };
+  if (value.constructor?.name === 'Col') {
+    return findAliasInQualifiedIdentifier(
+      Array.isArray(expression.col) ? expression.col.join('.') : expression.col,
+      aliases,
+    );
+  }
+
+  if (value.constructor?.name === 'Literal') {
+    return findAliasInQualifiedIdentifier(expression.val, aliases);
+  }
+
+  const objectValue = value as Record<PropertyKey, unknown>;
+  for (const key of Reflect.ownKeys(value)) {
+    const nestedValue = objectValue[key];
+    if (key === Op.col && typeof nestedValue === 'string') {
+      const alias = findAliasInQualifiedIdentifier(nestedValue, aliases);
+      if (alias) {
+        return alias;
+      }
+    }
+
+    const alias = findParentAliasReference(nestedValue, aliases, visited);
+    if (alias) {
+      return alias;
+    }
+  }
+
+  return undefined;
+}
+
+function findAliasInQualifiedIdentifier(value: string | undefined, aliases: string[]): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const parts = value.split('.').map((part) => part.replace(/["`[\]]/g, '').trim());
+  for (let index = 1; index < parts.length; index++) {
+    const prefix = parts.slice(0, index).join('.');
+    const alias = aliases.find((candidate) => candidate.toLowerCase() === prefix.toLowerCase());
+    if (alias) {
+      return alias;
+    }
+  }
+
+  return undefined;
+}
+
+function assertNoParentAliasPredicate(node: EagerLoadingNode, where: WhereOptions | undefined, rootAlias?: string) {
+  if (!node.parent || !where) {
+    return;
+  }
+
+  const parent = node.parent;
+  const aliases = [rootAlias];
+  const associationPath: string[] = [];
+  let current = parent;
+  while (current) {
+    const tableName = current.model.getTableName();
+    if (current.association?.as) {
+      associationPath.unshift(current.association.as);
+      aliases.push(current.association.as);
+    }
+    aliases.push(
+      current.model.name,
+      typeof tableName === 'string' ? tableName : tableName.tableName,
+      typeof tableName === 'string' || !tableName.schema ? undefined : `${tableName.schema}.${tableName.tableName}`,
+    );
+    if (associationPath.length) {
+      aliases.push(associationPath.join('.'), associationPath.join('->'));
+    }
+    current = current.parent;
+  }
+  const alias = findParentAliasReference(
+    where,
+    aliases.filter((candidate): candidate is string => Boolean(candidate)),
+  );
+
+  if (alias) {
+    throw new Error(
+      `Association "${node.association.as}" has a predicate correlated to parent alias "${alias}" that cannot be evaluated during a separate reload`,
+    );
+  }
 }
 
 const pushAttribute = (node, attribute) => {
@@ -150,7 +265,7 @@ export class EagerLoadingTree {
 
       for (const include of includeOptions) {
         // skip fromFilter include option
-        if (include.fromFilter) {
+        if (include.fromFilter || include.selectionOnly) {
           continue;
         }
 
@@ -372,6 +487,8 @@ export class EagerLoadingTree {
         }
 
         if (associationType === 'BelongsTo') {
+          assertNoParentAliasPredicate(node, node.where, this.rootQueryOptions?.as);
+
           const foreignKey = association.foreignKey;
           const parentInstancesForeignKeyValues = node.parent.instances.map((instance) => instance.get(foreignKey));
 
@@ -431,6 +548,9 @@ export class EagerLoadingTree {
         }
 
         if (associationType === 'BelongsToMany') {
+          assertNoParentAliasPredicate(node, node.where, this.rootQueryOptions?.as);
+          assertNoParentAliasPredicate(node, node.through?.where, this.rootQueryOptions?.as);
+
           const foreignKeyValues = node.parent.instances.map((instance) => instance.get(association.sourceKey));
 
           const hasOneOptions: HasOneOptions = {

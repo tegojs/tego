@@ -1,6 +1,6 @@
 import Database, { mockDatabase } from '@tachybase/database';
 
-import { Op } from 'sequelize';
+import { Op, Sequelize, type BelongsTo, type BelongsToMany } from 'sequelize';
 
 describe('association visibility across query phases', () => {
   let db: Database;
@@ -125,7 +125,7 @@ describe('association visibility across query phases', () => {
 
   it('keeps per-query many-to-many link visibility in the second query', async () => {
     const { sources } = await setup();
-    const association = sources.model.associations.targets as any;
+    const association = sources.model.associations.targets as BelongsToMany;
     const row = await sources.repository.findOne({
       filterByTk: 1,
       appends: ['targets'],
@@ -150,7 +150,7 @@ describe('association visibility across query phases', () => {
         appends: [association, `${association}.owner`],
         sort: ['id'],
         limit: 1,
-      });
+      } as any);
       expect(count).toBe(3);
       expect(rows.map((row) => row.id)).toEqual([1]);
       const targets = association === 'target' ? [rows[0].get(association)] : rows[0].get(association);
@@ -159,14 +159,39 @@ describe('association visibility across query phases', () => {
     },
   );
 
-  it.each(['target', 'targets'])('keeps the registered %s target scope in the second query', async (name) => {
+  it.each(['target', 'targets'] as const)('keeps the registered %s target scope in the second query', async (name) => {
     const { sources } = await setup();
-    (sources.model.associations[name] as any).scope = { tenantId: 'A' };
+    const association =
+      name === 'target'
+        ? (sources.model.associations.target as BelongsTo)
+        : (sources.model.associations.targets as BelongsToMany);
+    Object.assign(association, { scope: { tenantId: 'A' } });
     const row = await sources.repository.findOne({ filterByTk: 2, appends: [name] });
     expect(row.get(name)).toEqual(name === 'target' ? null : []);
   });
 
-  it.each(['target', 'targets'])('keeps required nested predicates when reloading %s', async (association) => {
+  it.each(['target', 'targets'] as const)(
+    'rejects parent-correlated predicates when reloading %s',
+    async (association) => {
+      const { sources } = await setup();
+
+      await expect(
+        sources.repository.findOne({
+          filterByTk: 1,
+          appends: [association],
+          include: [
+            {
+              association,
+              required: false,
+              where: { tenantId: Sequelize.col('sources.name') },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/correlated.*parent alias/i);
+    },
+  );
+
+  it.each(['target', 'targets'] as const)('keeps required nested predicates when reloading %s', async (association) => {
     const { sources } = await setup();
     const row = await sources.repository.findOne({
       filterByTk: 1,
@@ -205,7 +230,9 @@ describe('association visibility across query phases', () => {
       const row = await categories.repository.findOne({
         filterByTk: leaf,
         appends: ['parent(recursively=true)'],
-        include: [{ association: 'parent', required: false, where: { tenantId: 'A' }, options: { recursively: true } }],
+        include: [
+          { association: 'parent', required: false, where: { tenantId: 'A' }, options: { recursively: true } },
+        ] as any,
       });
       expect(row.parent.id).toBe(middleKey);
       expect(row.parent.parent ?? null).toBeNull();

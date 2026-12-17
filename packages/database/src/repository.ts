@@ -329,7 +329,10 @@ export class Repository<TModelAttributes extends {} = any, TCreationAttributes e
       options = {
         ...options,
         ...parsed,
-        include: [...(parsed.include || []), ...lodash.castArray(options['include'] || [])],
+        include: OptionsParser.mergeIncludes([
+          ...(parsed.include || []),
+          ...lodash.castArray(options['include'] || []),
+        ]),
       };
     }
 

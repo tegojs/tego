@@ -240,6 +240,56 @@ describe('option parser', () => {
     });
   });
 
+  it('applies association exclusions to trusted includes without appends', () => {
+    const parser = new OptionsParser(
+      {
+        include: [{ association: 'user', where: { name: 'Alice' }, required: true }],
+        except: ['user.name'],
+      },
+      { collection: Post },
+    );
+
+    const { include } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'user',
+      where: { name: 'Alice' },
+      required: true,
+      attributes: { include: [], exclude: ['name'] },
+    });
+  });
+
+  it('merges filter includes with trusted includes before expanding the association', () => {
+    const parser = new OptionsParser(
+      {
+        filter: { 'comments.content': 'matched' },
+        include: [
+          {
+            association: 'comments',
+            where: { content: 'visible' },
+            required: false,
+            selectionOnly: true,
+          },
+        ] as any,
+        appends: ['comments'],
+      },
+      { collection: Post },
+    );
+
+    const { include } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'comments',
+      where: { content: 'visible' },
+      required: false,
+      attributes: { include: [] },
+    });
+    expect(include[0].fromFilter).toBeUndefined();
+    expect(include[0].selectionOnly).toBeUndefined();
+  });
+
   test('option parser with multiple association', () => {
     // fields with association field
     const options = {

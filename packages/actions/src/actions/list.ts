@@ -5,18 +5,13 @@ import { Op, QueryTypes } from 'sequelize';
 
 import { Context } from '..';
 import { DEFAULT_PAGE, DEFAULT_PER_PAGE } from '../constants';
-import { getRepositoryFromParams, pageArgsToLimitArgs } from '../utils';
+import { getRepositoryFromParams, pageArgsToLimitArgs, repositoryQueryOptions } from '../utils';
 
 function totalPage(total, pageSize): number {
   return Math.ceil(total / pageSize);
 }
 
 const MAX_ASSOCIATION_SORT_DEPTH = 2;
-
-function repositoryQueryOptions(ctx: Context) {
-  const include = ctx.state?.repositoryQueryOptions?.include;
-  return include ? { include } : {};
-}
 
 function findArgs(ctx: Context) {
   const resourceName = ctx.action.resourceName;

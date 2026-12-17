@@ -1,7 +1,7 @@
 import lodash from 'lodash';
 
 import { Context } from '../index';
-import { getRepositoryFromParams } from '../utils';
+import { getRepositoryFromParams, repositoryQueryOptions } from '../utils';
 
 export function proxyToRepository(paramKeys: string[], repositoryMethod: string) {
   return async function (ctx: Context, next) {
@@ -9,9 +9,7 @@ export function proxyToRepository(paramKeys: string[], repositoryMethod: string)
 
     const callObj = {
       ...lodash.pick(ctx.action.params, paramKeys),
-      ...(repositoryMethod === 'findOne' && ctx.state?.repositoryQueryOptions?.include
-        ? { include: ctx.state.repositoryQueryOptions.include }
-        : {}),
+      ...(repositoryMethod === 'findOne' ? repositoryQueryOptions(ctx) : {}),
       context: ctx,
     };
 

@@ -1,4 +1,5 @@
 import { registerActions } from '@tachybase/actions';
+import { MultipleRelationRepository } from '@tachybase/database';
 
 import { list as dataSourceList } from '../../../data-source/src/default-actions/list';
 import { proxyToRepository } from '../../../data-source/src/default-actions/proxy-to-repository';
@@ -7,9 +8,11 @@ import { mockServer } from './';
 describe.each(['main', 'data-source'])('trusted association query options (%s)', (entry) => {
   let app: ReturnType<typeof mockServer>;
   let required: boolean;
+  let policyIncludes: Array<{ association: string; attributes?: string[]; where?: object; required?: boolean }>;
 
   beforeEach(async () => {
     required = false;
+    policyIncludes = [{ association: 'author', where: { tenantId: 'A' }, required }];
     app = mockServer();
     registerActions(app);
     if (entry === 'data-source') {
@@ -27,6 +30,15 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
       fields: [
         { name: 'title', type: 'string' },
         { name: 'author', type: 'belongsTo', target: 'authors' },
+        { name: 'comments', type: 'hasMany', target: 'comments', foreignKey: 'postId' },
+      ],
+    });
+    const comments = app.collection({
+      name: 'comments',
+      fields: [
+        { name: 'content', type: 'string' },
+        { name: 'tenantId', type: 'string' },
+        { name: 'post', type: 'belongsTo', target: 'posts', foreignKey: 'postId' },
       ],
     });
     app.collection({
@@ -43,6 +55,10 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
       { id: 2, title: "x' OR 1=1 --", authorId: 2 },
       { id: 3, title: 'third', authorId: 1 },
     ]);
+    await comments.model.bulkCreate([
+      { id: 1, postId: 1, content: 'matched', tenantId: 'A' },
+      { id: 2, postId: 1, content: 'not matched', tenantId: 'B' },
+    ]);
     app.resourcer.use(async (ctx, next) => {
       ctx.dataSource = {
         name: 'external',
@@ -53,7 +69,7 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
       };
       ctx.state.repositoryQueryOptions = {
         filter: { title: 'not a trusted root constraint' },
-        include: [{ association: 'author', where: { tenantId: 'A' }, required }],
+        include: policyIncludes,
       };
       await next();
     });
@@ -81,6 +97,7 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
 
   it('retains trusted required includes in pagination counts and count actions', async () => {
     required = true;
+    policyIncludes[0].required = true;
     const params = { filter: { title: { $ne: 'absent' } }, appends: ['author'], sort: ['id'] };
     const page = await app
       .agent()
@@ -94,6 +111,41 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
       expect(count.status).toBe(200);
       expect(count.body).toBe(2);
     }
+  });
+
+  it('merges association filters with trusted visibility before list and detail hydration', async () => {
+    policyIncludes.push({ association: 'comments', where: { tenantId: 'A' }, required: false });
+    const resource = app.agent().resource('posts');
+    const params = { filter: { 'comments.content': 'matched' }, appends: ['comments'], sort: ['id'] };
+
+    const page = await resource.list({ ...params, page: 1, pageSize: 10 });
+    expect(page.status).toBe(200);
+    expect(page.body.rows.map((row) => row.id)).toEqual([1]);
+    expect(page.body.rows[0].comments.map((comment) => comment.tenantId)).toEqual(['A']);
+
+    const all = await resource.list({ ...params, paginate: false });
+    expect(all.status).toBe(200);
+    expect(all.body[0].comments.map((comment) => comment.tenantId)).toEqual(['A']);
+
+    const detail = await resource.get({ filterByTk: 1, ...params });
+    expect(detail.status).toBe(200);
+    expect(detail.body.comments.map((comment) => comment.tenantId)).toEqual(['A']);
+  });
+
+  it('uses unrequested trusted associations only to constrain eligibility', async () => {
+    policyIncludes[0].attributes = ['tenantId'];
+    const resource = app.agent().resource('posts');
+    const page = await resource.list({ page: 1, pageSize: 10, sort: ['id'] });
+    expect(page.status).toBe(200);
+    expect(page.body.rows.every((row) => !Object.hasOwn(row, 'author'))).toBe(true);
+
+    const list = await resource.list({ paginate: false, sort: ['id'] });
+    expect(list.status).toBe(200);
+    expect(list.body.every((row) => !Object.hasOwn(row, 'author'))).toBe(true);
+
+    const detail = await resource.get({ filterByTk: 1, except: ['author.tenantId'] });
+    expect(detail.status).toBe(200);
+    expect(detail.body).not.toHaveProperty('author');
   });
 
   it('ignores query-owned include/options and treats SQL-looking filters as data', async () => {
@@ -120,7 +172,7 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
     const groups = app.db.getCollection('groups');
     const source = await groups.repository.create({ values: { posts: [1] } });
     await groups.repository.create({ values: { posts: [3] } });
-    const linked = await app.db.getRepository('groups.posts', source.id).find({});
+    const linked = await app.db.getRepository<MultipleRelationRepository>('groups.posts', source.id).find({});
     expect(linked.map((row) => row.id)).toEqual([1]);
 
     const response = await app

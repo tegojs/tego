@@ -1,6 +1,17 @@
 import lodash from 'lodash';
 import qs from 'qs';
-import { FindAttributeOptions, Model, ModelStatic, Op, Sequelize } from 'sequelize';
+import {
+  Association,
+  FindAttributeOptions,
+  Includeable,
+  IncludeOptions,
+  IncludeThroughOptions,
+  Model,
+  ModelStatic,
+  Op,
+  Sequelize,
+  WhereOptions,
+} from 'sequelize';
 
 import { Collection } from './collection';
 import { Database } from './database';
@@ -12,6 +23,52 @@ const debug = require('debug')('noco-database');
 interface OptionsParserContext {
   collection: Collection;
   targetKey?: string;
+}
+
+type IncludeOptionsWithPolicy = IncludeOptions & {
+  fromFilter?: boolean;
+  selectionOnly?: boolean;
+};
+
+function includeAssociationName(include: Includeable): string | undefined {
+  if (typeof include === 'string') {
+    return include;
+  }
+
+  if (!include || typeof include !== 'object') {
+    return undefined;
+  }
+
+  if ('associationType' in include && 'as' in include) {
+    return (include as Association).as;
+  }
+
+  const options = include as IncludeOptionsWithPolicy;
+  if (typeof options.association === 'string') {
+    return options.association;
+  }
+
+  return options.association?.as || options.as;
+}
+
+function mergeWhereOptions(left: WhereOptions | undefined, right: WhereOptions | undefined): WhereOptions | undefined {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  return { [Op.and]: [left, right] };
+}
+
+function mergeThroughOptions(
+  left: IncludeThroughOptions | undefined,
+  right: IncludeThroughOptions | undefined,
+): IncludeThroughOptions | undefined {
+  if (!left) return right;
+  if (!right) return left;
+
+  return {
+    ...left,
+    ...right,
+    where: mergeWhereOptions(left.where, right.where),
+  };
 }
 
 export class OptionsParser {
@@ -36,6 +93,59 @@ export class OptionsParser {
       },
     });
     this.context = context;
+  }
+
+  static mergeIncludes(includes: Includeable[] = []): Includeable[] {
+    const merged: Includeable[] = [];
+
+    for (const rawInclude of includes) {
+      const include: Includeable =
+        typeof rawInclude === 'string'
+          ? { association: rawInclude }
+          : rawInclude && typeof rawInclude === 'object' && 'associationType' in rawInclude && 'as' in rawInclude
+            ? { association: rawInclude as Association }
+            : rawInclude;
+      const associationName = includeAssociationName(include);
+      const index = associationName
+        ? merged.findIndex((existing) => includeAssociationName(existing) === associationName)
+        : -1;
+
+      if (index === -1) {
+        merged.push(include);
+        continue;
+      }
+
+      const current = merged[index] as IncludeOptionsWithPolicy;
+      const update = include as IncludeOptionsWithPolicy;
+      const where = mergeWhereOptions(current.where, update.where);
+      const through = mergeThroughOptions(current.through, update.through);
+      const required =
+        current.required === true || update.required === true ? true : (update.required ?? current.required);
+      const nestedIncludes = current.include || update.include;
+
+      const next: IncludeOptionsWithPolicy = {
+        ...current,
+        ...update,
+        attributes: update.attributes ?? current.attributes,
+        where,
+        through,
+        ...(nestedIncludes
+          ? { include: OptionsParser.mergeIncludes([...(current.include || []), ...(update.include || [])]) }
+          : {}),
+        ...(current.fromFilter || update.fromFilter ? { fromFilter: true } : {}),
+        ...(current.selectionOnly || update.selectionOnly ? { selectionOnly: true } : {}),
+      };
+
+      if (required === undefined) {
+        delete next.required;
+      } else {
+        next.required = required;
+      }
+
+      merged[index] = next;
+    }
+
+    return merged;
   }
 
   static appendInheritInspectAttribute(include, collection): any {
@@ -107,16 +217,11 @@ export class OptionsParser {
       };
     }
 
-    if (queryParams.include && !this.options?.include) {
-      this.options.include = [];
-    }
-
-    if (this.options?.include) {
-      if (!queryParams.include) {
-        queryParams.include = [];
-      }
-
-      queryParams.include.push(...lodash.castArray(this.options.include));
+    if (queryParams.include || this.options?.include) {
+      queryParams.include = OptionsParser.mergeIncludes([
+        ...(queryParams.include || []),
+        ...(this.options?.include ? lodash.castArray(this.options.include) : []),
+      ]);
     }
 
     return this.parseSort(this.parseFields(queryParams));
@@ -271,26 +376,31 @@ export class OptionsParser {
       const association = exceptPath[0];
       const lastLevel = exceptPath.length <= 2;
 
-      const existIncludeIndex = queryParams['include'].findIndex((include) => include['association'] === association);
+      const includes = queryParams['include'] || [];
+      const existIncludeIndex = includes.findIndex((include) => include['association'] === association);
 
       if (existIncludeIndex === -1) {
         // if include not exists, ignore this except
         return;
       }
 
+      const include = includes[existIncludeIndex];
+
       if (lastLevel) {
         // if it not have exclude form
-        if (Array.isArray(queryParams['include'][existIncludeIndex]['attributes'])) {
+        if (Array.isArray(include['attributes'])) {
           return;
-        } else {
-          if (!queryParams['include'][existIncludeIndex]['attributes']['exclude']) {
-            queryParams['include'][existIncludeIndex]['attributes']['exclude'] = [];
-          }
-
-          queryParams['include'][existIncludeIndex]['attributes']['exclude'].push(exceptPath[1]);
         }
+
+        if (!include['attributes']) {
+          include['attributes'] = { include: [], exclude: [] };
+        } else if (!include['attributes']['exclude']) {
+          include['attributes']['exclude'] = [];
+        }
+
+        include['attributes']['exclude'].push(exceptPath[1]);
       } else {
-        setExcept(queryParams['include'][existIncludeIndex], exceptPath.filter((_, index) => index !== 0).join('.'));
+        setExcept(include, exceptPath.filter((_, index) => index !== 0).join('.'));
       }
     };
 
@@ -373,6 +483,7 @@ export class OptionsParser {
       // if include from filter, remove fromFilter attribute
       if (existIncludeIndex !== -1) {
         delete queryParams['include'][existIncludeIndex]['fromFilter'];
+        delete queryParams['include'][existIncludeIndex]['selectionOnly'];
 
         // set include attributes to all attributes
         if (

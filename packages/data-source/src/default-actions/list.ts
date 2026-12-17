@@ -1,15 +1,10 @@
-import { Context } from '@tachybase/actions';
+import { Context, utils } from '@tachybase/actions';
 import { assign } from '@tachybase/utils';
 
 import { getRepositoryFromParams, pageArgsToLimitArgs } from './utils';
 
 function totalPage(total, pageSize): number {
   return Math.ceil(total / pageSize);
-}
-
-function repositoryQueryOptions(ctx: Context) {
-  const include = ctx.state?.repositoryQueryOptions?.include;
-  return include ? { include } : {};
 }
 
 function findArgs(ctx: Context) {
@@ -29,7 +24,7 @@ function findArgs(ctx: Context) {
 
   const { tree, fields, filter, appends, except, sort } = params;
 
-  return { ...repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
+  return { ...utils.repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
 }
 
 async function listWithPagination(ctx: Context) {
