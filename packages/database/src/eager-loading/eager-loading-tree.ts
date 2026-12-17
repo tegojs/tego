@@ -19,10 +19,17 @@ import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
 
 type IncludeType = {
-  association: string;
+  association: Association | string;
   include?: IncludeType[];
+  filterWhere?: WhereOptions;
+  fromFilter?: boolean;
+  selectionOnly?: boolean;
   [key: string]: any;
 };
+
+function includeAssociationName(include: IncludeType): string | undefined {
+  return typeof include.association === 'string' ? include.association : include.association?.as;
+}
 
 // 合并函数
 function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] {
@@ -32,7 +39,8 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
   // 对左边的项进行遍历
   left.forEach((baseItem) => {
     // 查找右边中与 baseItem.association 相匹配的项
-    const updateItem = right.find((updateItem) => updateItem.association === baseItem.association);
+    const baseAssociation = includeAssociationName(baseItem);
+    const updateItem = right.find((updateItem) => includeAssociationName(updateItem) === baseAssociation);
 
     // 如果找到匹配的项，进行合并
     if (updateItem) {
@@ -40,7 +48,7 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
       const mergedInclude =
         baseItem.include?.map((baseInclude) => {
           const updateInclude = updateItem.include
-            ? updateItem.include.find((item) => item.association === baseInclude.association)
+            ? updateItem.include.find((item) => includeAssociationName(item) === includeAssociationName(baseInclude))
             : null;
           return updateInclude ? mergeInclude([baseInclude], [updateInclude])[0] : baseInclude;
         }) || [];
@@ -60,7 +68,8 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
   // 对右边的项进行遍历，检查是否有 left 中没有的项
   right.forEach((updateItem) => {
     // 如果左边没有找到对应的项，则将其直接加入结果
-    if (!left.find((baseItem) => baseItem.association === updateItem.association)) {
+    const updateAssociation = includeAssociationName(updateItem);
+    if (!left.find((baseItem) => includeAssociationName(baseItem) === updateAssociation)) {
       merged.push(updateItem);
     }
   });
@@ -114,18 +123,19 @@ function findParentAliasReference(
     return findAliasInQualifiedIdentifier(
       Array.isArray(expression.col) ? expression.col.join('.') : expression.col,
       aliases,
+      true,
     );
   }
 
   if (value.constructor?.name === 'Literal') {
-    return findAliasInQualifiedIdentifier(expression.val, aliases);
+    return findAliasInQualifiedIdentifier(expression.val, aliases, false, true);
   }
 
   const objectValue = value as Record<PropertyKey, unknown>;
   for (const key of Reflect.ownKeys(value)) {
     const nestedValue = objectValue[key];
     if (key === Op.col && typeof nestedValue === 'string') {
-      const alias = findAliasInQualifiedIdentifier(nestedValue, aliases);
+      const alias = findAliasInQualifiedIdentifier(nestedValue, aliases, true);
       if (alias) {
         return alias;
       }
@@ -140,15 +150,25 @@ function findParentAliasReference(
   return undefined;
 }
 
-function findAliasInQualifiedIdentifier(value: string | undefined, aliases: string[]): string | undefined {
+function findAliasInQualifiedIdentifier(
+  value: string | undefined,
+  aliases: string[],
+  caseSensitive = false,
+  quotedLiteral = false,
+): string | undefined {
   if (!value) {
     return undefined;
   }
 
-  const parts = value.split('.').map((part) => part.replace(/["`[\]]/g, '').trim());
+  const rawParts = value.split('.');
+  const parts = rawParts.map((part) => part.replace(/["`[\]]/g, '').trim());
   for (let index = 1; index < parts.length; index++) {
     const prefix = parts.slice(0, index).join('.');
-    const alias = aliases.find((candidate) => candidate.toLowerCase() === prefix.toLowerCase());
+    const isQuotedLiteralAlias = quotedLiteral && rawParts.slice(0, index).some((part) => /^["`[]/.test(part.trim()));
+    const alias = aliases.find((candidate) => {
+      const matchCaseSensitively = caseSensitive || isQuotedLiteralAlias;
+      return matchCaseSensitively ? candidate === prefix : candidate.toLowerCase() === prefix.toLowerCase();
+    });
     if (alias) {
       return alias;
     }
@@ -348,13 +368,16 @@ export class EagerLoadingTree {
 
       if (!node.parent) {
         // load root instances
-        const rootInclude = this.rootQueryOptions?.include || node.includeOption;
+        const rootInclude = OptionsParser.toRootQueryIncludes(
+          lodash.castArray(this.rootQueryOptions?.include || node.includeOption || []),
+        ) as IncludeType[];
 
         const includeForFilter = rootInclude.filter((include) => {
+          const associationName = includeAssociationName(include);
           return (
             include.required === true ||
             Reflect.ownKeys(include.where || {}).length > 0 ||
-            JSON.stringify(this.rootQueryOptions?.filter)?.includes(include.association)
+            Boolean(associationName && JSON.stringify(this.rootQueryOptions?.filter)?.includes(associationName))
           );
         });
 
@@ -369,7 +392,8 @@ export class EagerLoadingTree {
 
         const isBelongsToAssociationOnly = (includes, model) => {
           for (const include of includes) {
-            const association = model.associations[include.association];
+            const association =
+              typeof include.association === 'string' ? model.associations[include.association] : include.association;
             if (!association) {
               return false;
             }

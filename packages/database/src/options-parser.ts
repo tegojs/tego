@@ -27,6 +27,7 @@ interface OptionsParserContext {
 
 type IncludeOptionsWithPolicy = IncludeOptions & {
   fromFilter?: boolean;
+  filterWhere?: WhereOptions;
   selectionOnly?: boolean;
 };
 
@@ -117,7 +118,18 @@ export class OptionsParser {
 
       const current = merged[index] as IncludeOptionsWithPolicy;
       const update = include as IncludeOptionsWithPolicy;
-      const where = mergeWhereOptions(current.where, update.where);
+      const isFilterAndExplicitMerge = Boolean(current.fromFilter) !== Boolean(update.fromFilter);
+      const filterWhere = mergeWhereOptions(
+        current.fromFilter ? (current.filterWhere ?? current.where) : current.filterWhere,
+        update.fromFilter ? (update.filterWhere ?? update.where) : update.filterWhere,
+      );
+      const where = isFilterAndExplicitMerge
+        ? current.fromFilter
+          ? update.where
+          : current.where
+        : current.fromFilter && update.fromFilter
+          ? undefined
+          : mergeWhereOptions(current.where, update.where);
       const through = mergeThroughOptions(current.through, update.through);
       const required =
         current.required === true || update.required === true ? true : (update.required ?? current.required);
@@ -128,13 +140,19 @@ export class OptionsParser {
         ...update,
         attributes: update.attributes ?? current.attributes,
         where,
+        ...(filterWhere ? { filterWhere } : {}),
         through,
         ...(nestedIncludes
           ? { include: OptionsParser.mergeIncludes([...(current.include || []), ...(update.include || [])]) }
           : {}),
-        ...(current.fromFilter || update.fromFilter ? { fromFilter: true } : {}),
         ...(current.selectionOnly || update.selectionOnly ? { selectionOnly: true } : {}),
       };
+
+      if (current.fromFilter && update.fromFilter) {
+        next.fromFilter = true;
+      } else {
+        delete next.fromFilter;
+      }
 
       if (required === undefined) {
         delete next.required;
@@ -146,6 +164,31 @@ export class OptionsParser {
     }
 
     return merged;
+  }
+
+  static toRootQueryIncludes(includes: Includeable[] = []): Includeable[] {
+    return includes.map((include) => {
+      if (typeof include === 'string') {
+        return { association: include };
+      }
+
+      if (!include || typeof include !== 'object' || 'all' in include) {
+        return include;
+      }
+
+      if ('associationType' in include && 'as' in include) {
+        return { association: include as Association };
+      }
+
+      const { filterWhere, fromFilter, selectionOnly, ...options } = include as IncludeOptionsWithPolicy;
+      const where = mergeWhereOptions(options.where, filterWhere);
+
+      return {
+        ...options,
+        ...(where === undefined ? {} : { where }),
+        ...(options.include ? { include: OptionsParser.toRootQueryIncludes(options.include) } : {}),
+      };
+    });
   }
 
   static appendInheritInspectAttribute(include, collection): any {
@@ -377,7 +420,7 @@ export class OptionsParser {
       const lastLevel = exceptPath.length <= 2;
 
       const includes = queryParams['include'] || [];
-      const existIncludeIndex = includes.findIndex((include) => include['association'] === association);
+      const existIncludeIndex = includes.findIndex((include) => includeAssociationName(include) === association);
 
       if (existIncludeIndex === -1) {
         // if include not exists, ignore this except
@@ -477,13 +520,21 @@ export class OptionsParser {
       }
 
       let existIncludeIndex = queryParams['include'].findIndex(
-        (include) => include['association'] === appendAssociation,
+        (include) => includeAssociationName(include) === appendAssociation,
       );
 
       // if include from filter, remove fromFilter attribute
       if (existIncludeIndex !== -1) {
-        delete queryParams['include'][existIncludeIndex]['fromFilter'];
-        delete queryParams['include'][existIncludeIndex]['selectionOnly'];
+        const existingInclude = queryParams['include'][existIncludeIndex] as IncludeOptionsWithPolicy;
+        if (existingInclude.fromFilter && existingInclude.where) {
+          existingInclude.filterWhere = mergeWhereOptions(existingInclude.filterWhere, existingInclude.where);
+          delete existingInclude.where;
+        }
+        delete existingInclude['fromFilter'];
+        if (existingInclude.selectionOnly) {
+          delete existingInclude.attributes;
+        }
+        delete existingInclude['selectionOnly'];
 
         // set include attributes to all attributes
         if (
@@ -561,11 +612,10 @@ export class OptionsParser {
           nextAppend += appendWithOptions.raw;
         }
 
-        setInclude(
-          model.associations[queryParams['include'][existIncludeIndex].association].target,
-          queryParams['include'][existIncludeIndex],
-          nextAppend,
-        );
+        const includeAssociation = queryParams['include'][existIncludeIndex].association;
+        const association =
+          typeof includeAssociation === 'string' ? model.associations[includeAssociation] : includeAssociation;
+        setInclude(association.target, queryParams['include'][existIncludeIndex], nextAppend);
       }
     };
 

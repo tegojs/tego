@@ -290,6 +290,55 @@ describe('option parser', () => {
     expect(include[0].selectionOnly).toBeUndefined();
   });
 
+  it('merges filter and explicit association-object includes by alias without sharing filter predicates', () => {
+    const commentsAssociation = Post.model.associations.comments;
+    const postsAssociation = Comment.model.associations.posts;
+    const parser = new OptionsParser(
+      {
+        filter: { 'comments.content': 'B', 'comments.posts.title': 'matched' },
+        include: [
+          {
+            association: 'comments',
+            fromFilter: true,
+            where: { tenantId: 'B' },
+            include: [{ association: 'posts', fromFilter: true, where: { title: 'matched' } }],
+          },
+          {
+            association: commentsAssociation,
+            required: false,
+            where: { tenantId: 'A' },
+            include: [{ association: postsAssociation, where: { title: 'visible' } }],
+          },
+        ] as any,
+        appends: ['comments.posts'],
+      },
+      { collection: Post },
+    );
+
+    const { include, where } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0].association).toBe(commentsAssociation);
+    expect(include[0].where).toEqual({ tenantId: 'A' });
+    expect(include[0].fromFilter).toBeUndefined();
+    expect(include[0].include).toHaveLength(1);
+    expect(include[0].include[0].association).toBe(postsAssociation);
+    expect(include[0].include[0].where).toEqual({ title: 'visible' });
+    expect(include[0].include[0].filterWhere).toEqual({ title: 'matched' });
+    expect(include[0].include[0].fromFilter).toBeUndefined();
+    expect(where).toMatchObject({
+      '$comments.content$': 'B',
+      '$comments.posts.title$': 'matched',
+    });
+
+    const filterOnly = OptionsParser.mergeIncludes([
+      { association: 'comments', fromFilter: true, where: { content: 'matched' } } as any,
+    ]) as any[];
+    expect(filterOnly).toHaveLength(1);
+    expect(filterOnly[0].fromFilter).toBe(true);
+    expect(filterOnly[0].where).toEqual({ content: 'matched' });
+  });
+
   test('option parser with multiple association', () => {
     // fields with association field
     const options = {

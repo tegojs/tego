@@ -356,6 +356,10 @@ export class Repository<TModelAttributes extends {} = any, TCreationAttributes e
       delete queryOptions.include;
     }
 
+    if (queryOptions.include) {
+      queryOptions.include = OptionsParser.toRootQueryIncludes(lodash.castArray(queryOptions.include));
+    }
+
     const count = await this.collection.model.count({
       ...queryOptions,
       transaction,

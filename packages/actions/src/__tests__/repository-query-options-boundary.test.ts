@@ -146,6 +146,15 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
     const detail = await resource.get({ filterByTk: 1, except: ['author.tenantId'] });
     expect(detail.status).toBe(200);
     expect(detail.body).not.toHaveProperty('author');
+
+    const expanded = await resource.get({
+      filterByTk: 1,
+      appends: ['author'],
+      except: ['author.tenantId'],
+    });
+    expect(expanded.status).toBe(200);
+    expect(expanded.body.author).toBeDefined();
+    expect(expanded.body.author).not.toHaveProperty('tenantId');
   });
 
   it('ignores query-owned include/options and treats SQL-looking filters as data', async () => {

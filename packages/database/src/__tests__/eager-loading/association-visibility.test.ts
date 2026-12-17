@@ -134,6 +134,52 @@ describe('association visibility across query phases', () => {
     expect(row.get('targets').map((target) => target.id)).toEqual([3]);
   });
 
+  it('uses filter-derived predicates for root eligibility without narrowing the explicit expansion', async () => {
+    const posts = db.collection({
+      name: 'filterPosts',
+      fields: [
+        { type: 'string', name: 'title' },
+        { type: 'hasMany', name: 'comments', target: 'filterComments', foreignKey: 'postId' },
+      ],
+    });
+    const comments = db.collection({
+      name: 'filterComments',
+      fields: [
+        { type: 'string', name: 'content' },
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'post', target: 'filterPosts', foreignKey: 'postId' },
+      ],
+    });
+    await db.sync();
+    await posts.repository.create({
+      values: [
+        {
+          title: 'visible',
+          comments: [
+            { content: 'matched', tenantId: 'A' },
+            { content: 'other', tenantId: 'A' },
+            { content: 'matched', tenantId: 'B' },
+          ],
+        },
+        { title: 'hidden', comments: [{ content: 'matched', tenantId: 'B' }] },
+      ],
+    });
+    const commentsAssociation = posts.model.associations.comments;
+
+    const rows = await posts.repository.find({
+      appends: ['comments'],
+      sort: ['id'],
+      include: [
+        { association: 'comments', fromFilter: true, where: { content: 'matched' } },
+        { association: commentsAssociation, required: true, where: { tenantId: 'A' } },
+      ] as any,
+    });
+
+    expect(rows.map((row) => row.get('title'))).toEqual(['visible']);
+    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched', 'other']);
+    expect(rows[0].get('comments').every((comment) => comment.get('tenantId') === 'A')).toBe(true);
+  });
+
   it.each(['target', 'targets'])(
     'keeps mapped primary keys and nested %s filters across query phases',
     async (association) => {
@@ -190,6 +236,45 @@ describe('association visibility across query phases', () => {
       ).rejects.toThrow(/correlated.*parent alias/i);
     },
   );
+
+  it('does not classify a case-only Col alias difference as a parent reference', async () => {
+    const { sources, targets } = await setup();
+    const target = await targets.model.findByPk(1);
+    const reload = vi.spyOn(targets.model, 'findAll').mockResolvedValue([target]);
+
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['target'],
+      include: [
+        {
+          association: 'target',
+          required: false,
+          where: { tenantId: Sequelize.col('SOURCES.name') },
+        },
+      ],
+    });
+
+    expect(row.get('target').id).toBe(1);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('retains case-insensitive parent alias detection for unquoted literal predicates', async () => {
+    const { sources } = await setup();
+
+    await expect(
+      sources.repository.findOne({
+        filterByTk: 1,
+        appends: ['target'],
+        include: [
+          {
+            association: 'target',
+            required: false,
+            where: Sequelize.literal('SOURCES.name = target.tenantId'),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/correlated.*parent alias/i);
+  });
 
   it.each(['target', 'targets'] as const)('keeps required nested predicates when reloading %s', async (association) => {
     const { sources } = await setup();
