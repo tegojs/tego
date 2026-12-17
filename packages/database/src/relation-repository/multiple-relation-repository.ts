@@ -51,8 +51,8 @@ export abstract class MultipleRelationRepository extends RelationRepository {
     };
 
     return targetRepository.find({
-      include: [appendFilter],
       ...options,
+      include: [...lodash.castArray(options?.include || []), appendFilter],
     });
   }
 

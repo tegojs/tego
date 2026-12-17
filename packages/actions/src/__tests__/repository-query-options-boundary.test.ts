@@ -29,6 +29,10 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
         { name: 'author', type: 'belongsTo', target: 'authors' },
       ],
     });
+    app.collection({
+      name: 'groups',
+      fields: [{ type: 'belongsToMany', name: 'posts', target: 'posts', through: 'group_posts' }],
+    });
     await app.db.sync();
     await app.db.getCollection('authors').model.bulkCreate([
       { id: 1, tenantId: 'A' },
@@ -110,5 +114,25 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
     expect(detail.status).toBe(200);
     expect(detail.body.author).toBeNull();
     expect(await app.db.getRepository('posts').count()).toBe(3);
+  });
+
+  it('keeps the source membership when a many-to-many list receives trusted target includes', async () => {
+    const groups = app.db.getCollection('groups');
+    const source = await groups.repository.create({ values: { posts: [1] } });
+    await groups.repository.create({ values: { posts: [3] } });
+    const linked = await app.db.getRepository('groups.posts', source.id).find({});
+    expect(linked.map((row) => row.id)).toEqual([1]);
+
+    const response = await app
+      .agent()
+      .resource('groups.posts', source.id)
+      .list({
+        appends: ['author'],
+        paginate: false,
+        sort: ['id'],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.map((row) => row.id)).toEqual([1]);
   });
 });
