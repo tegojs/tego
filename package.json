@@ -46,7 +46,7 @@
     "@commitlint/prompt-cli": "^19.8.1",
     "@ianvs/prettier-plugin-sort-imports": "^4.7.0",
     "@inquirer/prompts": "^7.8.6",
-    "@playwright/test": "^1.55.0",
+    "@playwright/test": "^1.66.0",
     "@tachybase/test": "workspace:*",
     "@tego/devkit": "workspace:*",
     "@types/node": "20.17.10",
