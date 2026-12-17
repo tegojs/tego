@@ -4,7 +4,7 @@ import url from 'node:url';
 import TachybaseGlobal from '@tachybase/globals';
 
 import dotenv from 'dotenv';
-import mariadb from 'mariadb';
+import mariadb, { type Connection } from 'mariadb';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 
@@ -99,7 +99,7 @@ class MariaDBClient extends BaseClient<any> {
     await this._client.query(`CREATE DATABASE IF NOT EXISTS ${name}`);
   }
 
-  async _createConnection(): Promise<mariadb.Connection> {
+  async _createConnection(): Promise<Connection> {
     return await mariadb.createConnection({
       host: TachybaseGlobal.settings.database.host,
       port: TachybaseGlobal.settings.database.port,
