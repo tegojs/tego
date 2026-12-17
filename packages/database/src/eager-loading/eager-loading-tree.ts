@@ -45,13 +45,7 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
     // 如果找到匹配的项，进行合并
     if (updateItem) {
       // 合并 include，递归合并嵌套的 include
-      const mergedInclude =
-        baseItem.include?.map((baseInclude) => {
-          const updateInclude = updateItem.include
-            ? updateItem.include.find((item) => includeAssociationName(item) === includeAssociationName(baseInclude))
-            : null;
-          return updateInclude ? mergeInclude([baseInclude], [updateInclude])[0] : baseInclude;
-        }) || [];
+      const mergedInclude = mergeInclude(baseItem.include || [], updateItem.include || []);
 
       // 合并后的项
       merged.push({

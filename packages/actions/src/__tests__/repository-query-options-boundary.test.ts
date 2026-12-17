@@ -113,6 +113,53 @@ describe.each(['main', 'data-source'])('trusted association query options (%s)',
     }
   });
 
+  it('keeps recursive append options when expanding a policy join', async () => {
+    const categories = app.collection({
+      name: 'categories',
+      fields: [
+        { name: 'tenantId', type: 'string' },
+        { name: 'parent', type: 'belongsTo', target: 'categories', foreignKey: 'parentId' },
+      ],
+    });
+    await app.db.sync();
+    await categories.model.create({ id: 1, tenantId: 'B' });
+    await categories.model.create({ id: 2, tenantId: 'A', parentId: 1 });
+    await categories.model.create({ id: 3, tenantId: 'A', parentId: 2 });
+    await categories.model.create({ id: 4, tenantId: 'A', parentId: 3 });
+    policyIncludes = [{ association: 'parent', where: { tenantId: 'A' }, required: false }];
+
+    const response = await app
+      .agent()
+      .resource('categories')
+      .get({
+        filterByTk: 4,
+        appends: ['parent(recursively=true)'],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.parent.id).toBe(3);
+    expect(response.body.parent.parent?.id).toBe(2);
+    expect(response.body.parent.parent.parent ?? null).toBeNull();
+  });
+
+  it('keeps association ordering from append options when expanding a policy join', async () => {
+    await app.db.getCollection('comments').model.create({ id: 3, postId: 1, content: 'another', tenantId: 'A' });
+    policyIncludes.push({ association: 'comments', where: { tenantId: 'A' }, required: false });
+
+    const response = await app
+      .agent()
+      .resource('posts')
+      .list({
+        filter: { id: 1 },
+        appends: ['comments(sort=-id)'],
+        paginate: false,
+        sort: ['id'],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body[0].comments.map((comment) => comment.id)).toEqual([3, 1]);
+  });
+
   it('merges association filters with trusted visibility before list and detail hydration', async () => {
     policyIncludes.push({ association: 'comments', where: { tenantId: 'A' }, required: false });
     const resource = app.agent().resource('posts');

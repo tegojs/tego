@@ -134,6 +134,31 @@ describe('association visibility across query phases', () => {
     expect(row.get('targets').map((target) => target.id)).toEqual([3]);
   });
 
+  it.each([false, true])('keeps sort-only nested joins alongside policy includes: %s', async (nested) => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['targets'],
+      sort: ['targets.owner.tenantId'],
+      include: [
+        {
+          association: sources.model.associations.targets,
+          required: false,
+          where: { tenantId: 'A' },
+          ...(nested ? { include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }] } : {}),
+        },
+      ],
+    });
+
+    expect(rows.map((row) => row.id).sort()).toEqual([1, 2, 3]);
+    expect(
+      rows
+        .find((row) => row.id === 1)
+        .get('targets')
+        .map((target) => target.id),
+    ).toEqual([1, 3]);
+    expect(rows.find((row) => row.id === 2).get('targets')).toEqual([]);
+  });
+
   it('uses filter-derived predicates for root eligibility without narrowing the explicit expansion', async () => {
     const posts = db.collection({
       name: 'filterPosts',

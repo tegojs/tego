@@ -29,6 +29,7 @@ type IncludeOptionsWithPolicy = IncludeOptions & {
   fromFilter?: boolean;
   filterWhere?: WhereOptions;
   selectionOnly?: boolean;
+  options?: object;
 };
 
 function includeAssociationName(include: Includeable): string | undefined {
@@ -166,8 +167,8 @@ export class OptionsParser {
     return merged;
   }
 
-  static toRootQueryIncludes(includes: Includeable[] = []): Includeable[] {
-    return includes.map((include) => {
+  static toRootQueryIncludes(includes: Includeable | Includeable[] = []): Includeable[] {
+    return lodash.castArray(includes).map((include) => {
       if (typeof include === 'string') {
         return { association: include };
       }
@@ -526,6 +527,9 @@ export class OptionsParser {
       // if include from filter, remove fromFilter attribute
       if (existIncludeIndex !== -1) {
         const existingInclude = queryParams['include'][existIncludeIndex] as IncludeOptionsWithPolicy;
+        if (lastLevel && appendWithOptions.options) {
+          existingInclude.options = { ...appendWithOptions.options, ...existingInclude.options };
+        }
         if (existingInclude.fromFilter && existingInclude.where) {
           existingInclude.filterWhere = mergeWhereOptions(existingInclude.filterWhere, existingInclude.where);
           delete existingInclude.where;

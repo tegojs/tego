@@ -1,3 +1,5 @@
+import { Op } from 'sequelize';
+
 import { Collection } from '../collection';
 import { Database } from '../database';
 import { OptionsParser } from '../options-parser';
@@ -258,6 +260,69 @@ describe('option parser', () => {
       required: true,
       attributes: { include: [], exclude: ['name'] },
     });
+  });
+
+  it.each([false, true])('converts nested policy predicates with singleton includes: %s', (singleton) => {
+    const nested = {
+      association: 'posts',
+      where: { title: 'visible' },
+      filterWhere: { title: { [Op.ne]: 'blocked' } },
+      fromFilter: true,
+      include: [{ association: 'user', selectionOnly: true, where: { name: 'Alice' } }],
+    };
+    const converted = OptionsParser.toRootQueryIncludes([
+      {
+        association: 'comments',
+        selectionOnly: true,
+        required: false,
+        where: { content: 'visible' },
+        include: singleton ? nested : [nested],
+      } as any,
+    ]);
+
+    expect(converted).toEqual([
+      {
+        association: 'comments',
+        required: false,
+        where: { content: 'visible' },
+        include: [
+          {
+            association: 'posts',
+            where: { [Op.and]: [{ title: 'visible' }, { title: { [Op.ne]: 'blocked' } }] },
+            include: [{ association: 'user', where: { name: 'Alice' } }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('preserves append options and trusted options when promoting a policy include', () => {
+    const parser = new OptionsParser(
+      {
+        appends: ['comments(sort=-id&recursively=true)'],
+        include: [
+          {
+            association: 'comments',
+            selectionOnly: true,
+            attributes: { include: [] },
+            where: { content: 'visible' },
+            required: false,
+            options: { sort: 'id' },
+          },
+        ] as any,
+      },
+      { collection: Post },
+    );
+
+    const { include } = parser.toSequelizeParams();
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'comments',
+      where: { content: 'visible' },
+      required: false,
+      options: { sort: 'id', recursively: 'true' },
+    });
+    expect(include[0].selectionOnly).toBeUndefined();
   });
 
   it('merges filter includes with trusted includes before expanding the association', () => {
