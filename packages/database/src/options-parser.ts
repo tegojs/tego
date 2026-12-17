@@ -32,6 +32,26 @@ type IncludeOptionsWithPolicy = IncludeOptions & {
   options?: object;
 };
 
+function cloneIncludeOptions(include: IncludeOptionsWithPolicy): IncludeOptionsWithPolicy {
+  return {
+    ...include,
+    ...(include.attributes
+      ? {
+          attributes: Array.isArray(include.attributes)
+            ? [...include.attributes]
+            : {
+                ...include.attributes,
+                include: include.attributes.include ? [...include.attributes.include] : undefined,
+                exclude: include.attributes.exclude ? [...include.attributes.exclude] : undefined,
+              },
+        }
+      : {}),
+    ...(include.include ? { include: lodash.castArray(include.include) } : {}),
+    ...(include.options ? { options: { ...include.options } } : {}),
+    ...(include.through ? { through: { ...include.through } } : {}),
+  };
+}
+
 function includeAssociationName(include: Includeable): string | undefined {
   if (typeof include === 'string') {
     return include;
@@ -192,6 +212,46 @@ export class OptionsParser {
     });
   }
 
+  static normalizeAssociationIncludes(includes: Includeable | Includeable[], model: ModelStatic<any>): Includeable[] {
+    return lodash.castArray(includes).map((include) => {
+      if (typeof include === 'string') {
+        return include;
+      }
+
+      if (!include || typeof include !== 'object' || 'all' in include) {
+        return include;
+      }
+
+      if ('associationType' in include && 'as' in include) {
+        return include;
+      }
+
+      const options = include as IncludeOptionsWithPolicy;
+      const association =
+        (typeof options.association === 'string' ? model.associations[options.association] : options.association) ||
+        (options.as ? model.associations[options.as] : undefined);
+      const normalizeModelAlias = !options.association && Boolean(options.model && options.as && association);
+      const matchesTarget = !options.model || !association || options.model === association.target;
+      const normalized = cloneIncludeOptions(options);
+
+      if (association && matchesTarget && normalizeModelAlias) {
+        normalized.association = association;
+        delete normalized.model;
+        delete normalized.as;
+      }
+
+      const nestedModel = association?.target || options.model;
+      if (normalized.include && nestedModel) {
+        normalized.include = OptionsParser.normalizeAssociationIncludes(
+          normalized.include,
+          nestedModel as ModelStatic<any>,
+        );
+      }
+
+      return normalized;
+    });
+  }
+
   static appendInheritInspectAttribute(include, collection): any {
     // if include already has __tableName, __schemaName, skip
     if (include.find((item) => item?.[1] === '__tableName')) {
@@ -264,7 +324,9 @@ export class OptionsParser {
     if (queryParams.include || this.options?.include) {
       queryParams.include = OptionsParser.mergeIncludes([
         ...(queryParams.include || []),
-        ...(this.options?.include ? lodash.castArray(this.options.include) : []),
+        ...(this.options?.include
+          ? OptionsParser.normalizeAssociationIncludes(lodash.castArray(this.options.include), this.model)
+          : []),
       ]);
     }
 
@@ -526,7 +588,10 @@ export class OptionsParser {
 
       // if include from filter, remove fromFilter attribute
       if (existIncludeIndex !== -1) {
-        const existingInclude = queryParams['include'][existIncludeIndex] as IncludeOptionsWithPolicy;
+        const existingInclude = cloneIncludeOptions(
+          queryParams['include'][existIncludeIndex] as IncludeOptionsWithPolicy,
+        );
+        queryParams['include'][existIncludeIndex] = existingInclude;
         if (lastLevel && appendWithOptions.options) {
           existingInclude.options = { ...appendWithOptions.options, ...existingInclude.options };
         }

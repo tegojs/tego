@@ -297,22 +297,20 @@ describe('option parser', () => {
   });
 
   it('preserves append options and trusted options when promoting a policy include', () => {
-    const parser = new OptionsParser(
-      {
-        appends: ['comments(sort=-id&recursively=true)'],
-        include: [
-          {
-            association: 'comments',
-            selectionOnly: true,
-            attributes: { include: [] },
-            where: { content: 'visible' },
-            required: false,
-            options: { sort: 'id' },
-          },
-        ] as any,
-      },
-      { collection: Post },
-    );
+    const options = {
+      appends: ['comments(sort=-id&recursively=true)'],
+      include: [
+        {
+          association: 'comments',
+          selectionOnly: true,
+          attributes: { include: [] },
+          where: { content: 'visible' },
+          required: false,
+          options: { sort: 'id' },
+        },
+      ] as any,
+    };
+    const parser = new OptionsParser(options, { collection: Post });
 
     const { include } = parser.toSequelizeParams();
     expect(include).toHaveLength(1);
@@ -323,6 +321,12 @@ describe('option parser', () => {
       options: { sort: 'id', recursively: 'true' },
     });
     expect(include[0].selectionOnly).toBeUndefined();
+    expect(options.include[0].options).toEqual({ sort: 'id' });
+    expect(options.include[0]).toMatchObject({ selectionOnly: true, attributes: { include: [] } });
+
+    const reused = new OptionsParser({ include: options.include } as any, { collection: Post }).toSequelizeParams();
+    expect(reused.include[0].options).toEqual({ sort: 'id' });
+    expect(reused.include[0].attributes).toEqual({ include: [] });
   });
 
   it('merges filter includes with trusted includes before expanding the association', () => {

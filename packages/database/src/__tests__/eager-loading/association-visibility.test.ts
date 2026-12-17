@@ -283,6 +283,25 @@ describe('association visibility across query phases', () => {
     expect(reload).toHaveBeenCalled();
   });
 
+  it('resolves model-and-alias includes to the same association used for hydration', async () => {
+    const { sources, targets } = await setup();
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['target'],
+      include: [
+        {
+          model: targets.model,
+          as: 'target',
+          required: false,
+          where: { tenantId: 'A' },
+        },
+      ],
+    });
+
+    expect(row.get('target').id).toBe(1);
+    expect(await sources.repository.count()).toBe(3);
+  });
+
   it('retains case-insensitive parent alias detection for unquoted literal predicates', async () => {
     const { sources } = await setup();
 
