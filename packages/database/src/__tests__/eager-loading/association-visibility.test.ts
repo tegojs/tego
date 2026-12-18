@@ -229,6 +229,79 @@ describe('association visibility across query phases', () => {
     expect(rows.every((row) => row.get('targets') === undefined)).toBe(true);
   });
 
+  it('retains sort joins referenced by the root predicate during eligibility revalidation', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      where: Sequelize.where(Sequelize.col('targets.tenantId'), Op.eq, 'A'),
+      sort: ['targets.tenantId', 'id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows.every((row) => row.get('targets') === undefined)).toBe(true);
+  });
+
+  it.each([
+    ['column', 'links'],
+    ['literal', 'links'],
+    ['column', 'policyLinks'],
+    ['literal', 'policyLinks'],
+  ])('evaluates a %s pivot predicate under the %s join alias during expansion', async (kind, throughAlias) => {
+    const { sources } = await setup();
+    const association = sources.model.associations.targets as BelongsToMany;
+    const where =
+      kind === 'column'
+        ? Sequelize.where(Sequelize.col(`targets.${throughAlias}.${association.otherKey}`), Op.eq, 3)
+        : Sequelize.literal(`"targets->${throughAlias}"."${association.otherKey}" = 3`);
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['targets'],
+      include: [{ association: 'targets', required: true, through: { as: throughAlias, where } }],
+    });
+
+    expect(row.id).toBe(1);
+    expect(row.get('targets').map((target) => target.id)).toEqual([3]);
+    expect(row.get('targets')[0].get(`targets->${throughAlias}`)).toBeUndefined();
+  });
+
+  it('retains the full pivot alias path for a nested many-to-many expansion', async () => {
+    await setup();
+    const folders = db.collection({
+      name: 'visibilityFolders',
+      fields: [{ type: 'belongsTo', name: 'source', target: 'sources' }],
+    });
+    await db.sync();
+    await folders.model.create({ id: 1, sourceId: 1 });
+
+    const row = await folders.repository.findOne({
+      filterByTk: 1,
+      appends: ['source.targets'],
+      include: [
+        {
+          association: 'source',
+          required: true,
+          include: [
+            {
+              association: 'targets',
+              required: true,
+              through: {
+                where: Sequelize.where(Sequelize.col('source->targets->links.targetId'), Op.eq, 3),
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(
+      row
+        .get('source')
+        .get('targets')
+        .map((target) => target.id),
+    ).toEqual([3]);
+  });
+
   it.each([
     ['replacements', { replacements: { tenant: 'A' } }, ':tenant', false],
     ['bind', { bind: { tenant: 'A' } }, '$tenant', false],

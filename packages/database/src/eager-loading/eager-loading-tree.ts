@@ -297,6 +297,33 @@ function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): Whe
   return { [primaryKey]: { [Op.in]: literal(`(${sql})`) } };
 }
 
+function associationAliasPath(node: EagerLoadingNode): string {
+  const path: string[] = [];
+  for (let current = node; current?.association; current = current.parent) {
+    path.unshift(current.association.as);
+  }
+  return path.join('->');
+}
+
+function associationPivotAlias(node: EagerLoadingNode): string {
+  const association = node.association as Association & { through: { model: ModelStatic<Model> } };
+  return `${associationAliasPath(node)}->${node.through?.as || association.through.model.name}`;
+}
+
+function reloadFilterIncludes(node: EagerLoadingNode): IncludeOptions[] {
+  return node.filterIncludes.map((include) => {
+    const association =
+      typeof include.association === 'string' ? node.model.associations[include.association] : include.association;
+    if (!association) return include;
+
+    // These joins only constrain selection. Preserve their original SQL aliases
+    // without changing the model's registered associations or response fields.
+    const queryAssociation = Object.create(association) as Association;
+    queryAssociation.as = `${associationAliasPath(node)}->${association.as}`;
+    return { ...include, association: queryAssociation };
+  });
+}
+
 const pushAttribute = (node, attribute) => {
   if (lodash.isArray(node.attributes) && !node.attributes.includes(attribute)) {
     node.attributes.push(attribute);
@@ -396,6 +423,7 @@ export class EagerLoadingTree {
           children: [],
           includeOption: include.options || {},
         });
+        child.filterIncludes = reloadFilterIncludes(child);
 
         if (associationType === 'HasOne' || associationType === 'HasMany') {
           const { sourceKey, foreignKey } = association;
@@ -530,14 +558,14 @@ export class EagerLoadingTree {
           });
 
           const eligibilityOptions: any = {
-            ...lodash.cloneDeep(this.rootQueryOptions || {}),
+            ...this.rootQueryOptions,
             model: node.model,
             where: {
               [Op.and]: [{ [primaryKey]: ids.map((i) => i.pk) }, this.rootQueryOptions?.where || {}],
             },
             attributes: [primaryKey],
             group: [`${node.model.name}.${primaryKeyField}`],
-            include: eligibilityIncludes(includeForFilter),
+            include: eligibilityIncludes(includeForAll),
             includeIgnoreAttributes: false,
             subQuery: false,
           };
@@ -719,7 +747,7 @@ export class EagerLoadingTree {
           const foreignKeyValues = node.parent.instances.map((instance) => instance.get(association.sourceKey));
 
           const hasOneOptions: HasOneOptions = {
-            as: '_pivot_',
+            as: associationPivotAlias(node),
             foreignKey: association.otherKey,
             sourceKey: association.targetKey,
           };
@@ -821,12 +849,13 @@ export class EagerLoadingTree {
           const foreignKey = association.foreignKey;
 
           const as = association.oneFromTarget.as;
+          const pivotAlias = associationPivotAlias(node);
 
           for (const instance of node.instances) {
             // set instance accessor
-            instance[as] = instance.dataValues[as] = instance['_pivot_'];
-            delete instance.dataValues['_pivot_'];
-            delete instance['_pivot_'];
+            instance[as] = instance.dataValues[as] = instance[pivotAlias];
+            delete instance.dataValues[pivotAlias];
+            delete instance[pivotAlias];
 
             const parentInstance = node.parent.instances.find(
               (parentInstance) => parentInstance.get(sourceKey) === instance.dataValues[as].get(foreignKey),
