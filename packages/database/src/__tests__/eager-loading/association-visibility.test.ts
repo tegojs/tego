@@ -153,6 +153,35 @@ describe('association visibility across query phases', () => {
     }
   });
 
+  it.each(['object', 'named replacement'])(
+    'reuses finder-hook visibility changes during root hydration with %s predicates',
+    async (predicateKind) => {
+      const { sources } = await setup();
+      sources.model.addHook('beforeFindAfterOptions', 'replace-required-visibility', (options) => {
+        if (!Array.isArray(options.include)) return;
+        const targetInclude = options.include.find((include) => {
+          if (!include || typeof include !== 'object' || !('association' in include)) return false;
+          const association = (include as IncludeOptions).association;
+          return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+        });
+        if (!targetInclude) return;
+
+        (targetInclude as IncludeOptions).where =
+          predicateKind === 'object' ? { tenantId: 'B' } : Sequelize.literal('"targets"."tenantId" = :tenant');
+      });
+
+      const rows = await sources.repository.find({
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        ...(predicateKind === 'named replacement' ? { replacements: { tenant: 'B' } } : {}),
+        appends: ['targets'],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1, 2]);
+      expect(rows.every((row) => row.get('targets').every((target) => target.tenantId === 'B'))).toBe(true);
+    },
+  );
+
   it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
     const { sources } = await setup();
     const originalFindAll = sources.model.findAll.bind(sources.model);
@@ -611,6 +640,30 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([3]);
     expect(rows[0].get('target').id).toBe(3);
+  });
+
+  it('rebinds a nested target-only predicate under its full association alias', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target.owner'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          include: [
+            {
+              association: 'owner',
+              required: true,
+              where: Sequelize.literal(`"target->owner"."tenantId" = 'A'`),
+            },
+          ],
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([2, 3]);
+    expect(rows.map((row) => row.get('target').get('owner').tenantId)).toEqual(['A', 'A']);
   });
 
   it('keeps to-many ordering with an alias-qualified target predicate', async () => {

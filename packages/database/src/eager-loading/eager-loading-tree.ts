@@ -21,6 +21,7 @@ import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/appen
 import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
+import { ROOT_ELIGIBILITY_QUERY_CAPTURE, RootEligibilityQueryCapture } from './root-eligibility-query';
 
 type IncludeType = {
   association: Association | string;
@@ -273,14 +274,15 @@ function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): Whe
   // Keep trusted expressions intact and evaluate them under the policy join's alias.
   // The outer reload retains its model alias for generated joins and ordering.
   const model = node.model as any;
+  const queryAlias = associationAliasPath(node);
   const primaryKey = model.primaryKeyAttribute;
   if (!primaryKey) {
     throw new Error(`Model ${model.name} does not have a primary key for association predicate evaluation`);
   }
   const options = {
     model,
-    as: node.association.as,
-    tableAs: node.association.as,
+    as: queryAlias,
+    tableAs: queryAlias,
     attributes: [primaryKey],
     where: lodash.cloneDeep(node.where),
     include: eligibilityIncludes(node.filterIncludes as IncludeType[]),
@@ -324,6 +326,75 @@ function reloadFilterIncludes(node: EagerLoadingNode): IncludeOptions[] {
     queryAssociation.as = `${associationAliasPath(node)}->${association.as}`;
     return { ...include, association: queryAssociation };
   });
+}
+
+function applyIncludePolicies(
+  current: IncludeOptions[],
+  source: IncludeType[] = [],
+  baseline: IncludeType[] = [],
+): IncludeOptions[] {
+  return current.map((include) => {
+    const updated = source.find(
+      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
+    );
+    if (!updated) return include;
+    const original = baseline.find(
+      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
+    );
+    const whereChanged = !lodash.isEqual(updated.where, original?.where);
+    const throughWhereChanged = !lodash.isEqual(updated.through?.where, original?.through?.where);
+
+    return {
+      ...include,
+      ...(whereChanged ? { where: updated.where } : {}),
+      ...(throughWhereChanged
+        ? {
+            through: {
+              ...include.through,
+              where: updated.through.where,
+              as: updated.through.as ?? include.through?.as,
+            },
+          }
+        : {}),
+      ...(include.include
+        ? {
+            include: applyIncludePolicies(
+              lodash.castArray(include.include) as IncludeOptions[],
+              updated.include || [],
+              original?.include || [],
+            ),
+          }
+        : {}),
+    };
+  });
+}
+
+function applyRootQueryIncludes(
+  node: EagerLoadingNode,
+  includes: Includeable[],
+  baselineIncludes: IncludeType[],
+): void {
+  const queryIncludes = lodash.castArray(includes) as IncludeType[];
+  for (const child of node.children) {
+    const include = queryIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+    if (!include) continue;
+    const baseline = baselineIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+
+    if (!lodash.isEqual(include.where, baseline?.where)) {
+      const scope = (child.association as any).scope;
+      child.where = scope ? { [Op.and]: [include.where || {}, scope] } : include.where;
+    }
+    if (!lodash.isEqual(include.through?.where, baseline?.through?.where) && (include.through || child.through)) {
+      child.through = {
+        ...child.through,
+        ...(include.through
+          ? { as: include.through.as ?? child.through?.as, where: include.through.where }
+          : { where: undefined }),
+      };
+    }
+    child.filterIncludes = applyIncludePolicies(child.filterIncludes, include.include || [], baseline?.include || []);
+    applyRootQueryIncludes(child, lodash.castArray(include.include || []), baseline?.include || []);
+  }
 }
 
 const pushAttribute = (node, attribute) => {
@@ -544,13 +615,18 @@ export class EagerLoadingTree {
         const belongsToAssociationsOnly = isBelongsToAssociationOnly(includeForAll, node.model);
 
         if (belongsToAssociationsOnly) {
+          const eligibilityQueryCapture = new RootEligibilityQueryCapture();
           instances = await node.model.findAll({
             ...this.rootQueryOptions,
+            [ROOT_ELIGIBILITY_QUERY_CAPTURE]: eligibilityQueryCapture,
             attributes: node.attributes,
             distinct: true,
             include: includeForAll,
             transaction,
           });
+          if (eligibilityQueryCapture.query?.include) {
+            applyRootQueryIncludes(node, eligibilityQueryCapture.query.include, includeForAll);
+          }
         } else {
           const primaryKey = node.model.primaryKeyAttribute;
           const primaryKeyField = node.model.primaryKeyField || node.model.primaryKeyAttribute;
@@ -560,10 +636,12 @@ export class EagerLoadingTree {
           }
 
           const group = [`${node.model.name}.${primaryKeyField}`].concat(groupForSort);
+          const eligibilityQueryCapture = new RootEligibilityQueryCapture();
           // find all ids
           const ids = (
             await node.model.findAll({
               ...this.rootQueryOptions,
+              [ROOT_ELIGIBILITY_QUERY_CAPTURE]: eligibilityQueryCapture,
               includeIgnoreAttributes: false,
               attributes: [primaryKey],
               group,
@@ -574,54 +652,36 @@ export class EagerLoadingTree {
             return { row, pk: row.get(primaryKey) };
           });
 
-          const eligibilityOptions: any = {
-            ...this.rootQueryOptions,
-            model: node.model,
-            where: {
-              [Op.and]: [{ [primaryKey]: ids.map((i) => i.pk) }, this.rootQueryOptions?.where || {}],
-            },
-            attributes: [primaryKey],
-            group,
-            include: eligibilityIncludes(includeForAll),
-            includeIgnoreAttributes: false,
-            subQuery: false,
-          };
-          delete eligibilityOptions.limit;
-          delete eligibilityOptions.offset;
-          delete eligibilityOptions.order;
-
-          node.model._conformIncludes(eligibilityOptions, node.model);
-          node.model._expandAttributes(eligibilityOptions);
-          node.model._expandIncludeAll(eligibilityOptions);
-          if (eligibilityOptions.include) {
-            node.model._validateIncludedElements(eligibilityOptions);
+          const eligibilityQuery = eligibilityQueryCapture.query;
+          if (!eligibilityQuery) {
+            throw new Error('Root eligibility query was not captured after finder hooks');
           }
-          const eligibilityOptionsWithParanoid = node.model._paranoidClause(node.model, eligibilityOptions);
-          Utils.mapFinderOptions(eligibilityOptionsWithParanoid, node.model);
-          const eligibilityQuery = node.model.sequelize.dialect.queryGenerator
-            .selectQuery(
-              node.model.getTableName(eligibilityOptionsWithParanoid),
-              eligibilityOptionsWithParanoid,
-              node.model,
-            )
-            .replace(/;\s*$/, '');
+          if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
 
           const findOptions: any = {
-            where: { [primaryKey]: { [Op.in]: literal(`(${eligibilityQuery})`) } },
+            where: {
+              [Op.and]: [
+                { [primaryKey]: ids.map((i) => i.pk) },
+                { [primaryKey]: { [Op.in]: literal(`(${eligibilityQuery.sql})`) } },
+              ],
+            },
             attributes: node.attributes,
+            ...(eligibilityQuery.replacements === undefined ? {} : { replacements: eligibilityQuery.replacements }),
+            ...(eligibilityQuery.bind === undefined ? {} : { bind: eligibilityQuery.bind }),
+            // Eligibility hooks already ran against the captured query. Running finder
+            // hooks again on an include-free hydration query would apply a different plan.
+            hooks: false,
           };
 
           instances = await node.model.findAll({
             ...findOptions,
-            [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS],
             ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
-            ...(this.rootQueryOptions?.replacements === undefined
-              ? {}
-              : { replacements: this.rootQueryOptions.replacements }),
-            ...(this.rootQueryOptions?.bind === undefined ? {} : { bind: this.rootQueryOptions.bind }),
             transaction,
             include: [],
           });
+          if (this.rootQueryOptions?.hooks !== false) {
+            await node.model.runHooks('afterFind', instances);
+          }
           // ID selection already applied root and association ordering before paging.
           // Reuse that order without adding sort joins to the hydration result.
           const positions = new Map<string, number>();

@@ -5,6 +5,7 @@ import { QueryTypes } from 'sequelize';
 
 import Database from './database';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './eager-loading/positional-replacements';
+import { ROOT_ELIGIBILITY_QUERY_CAPTURE, RootEligibilityQueryCapture } from './eager-loading/root-eligibility-query';
 import { IdentifierError } from './errors/identifier-error';
 
 export function md5(value: string) {
@@ -91,15 +92,39 @@ export function patchSequelizeQueryInterface(db: Database) {
   const select = queryInterface.select;
   queryInterface.select = async function (model, tableName, options) {
     const positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
-    if (!(positionalReplacements instanceof PositionalReplacements)) {
+    const queryCapture = options?.[ROOT_ELIGIBILITY_QUERY_CAPTURE];
+    if (
+      !(positionalReplacements instanceof PositionalReplacements) &&
+      !(queryCapture instanceof RootEligibilityQueryCapture)
+    ) {
       return select.call(this, model, tableName, options);
     }
-    // Resolve positions only after finder hooks and SQL generation, and keep the
-    // mapping on this request's plan for all subsequent hydration statements.
-    const queryOptions = { ...options, type: QueryTypes.SELECT, model };
+    // Capture the same post-hook SQL used to select root IDs so later eligibility
+    // checks cannot silently revert a finder hook's include policy.
+    const queryOptions: any = { ...options, type: QueryTypes.SELECT, model };
     const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
-    const resolved = positionalReplacements.resolve(sql, options.replacements);
-    queryOptions.replacements = resolved.replacements;
+    const resolved =
+      positionalReplacements instanceof PositionalReplacements
+        ? positionalReplacements.resolve(sql, options.replacements)
+        : { sql, replacements: queryOptions.replacements };
+    if (queryCapture instanceof RootEligibilityQueryCapture) {
+      const snapshotIncludes = (includes: any[] = []) =>
+        includes.map((include) => ({
+          association: include.association,
+          required: include.required,
+          where: include.where,
+          through: include.through ? { as: include.through.as, where: include.through.where } : undefined,
+          include: snapshotIncludes(include.include || []),
+        }));
+      queryCapture.query = {
+        sql: resolved.sql.replace(/;\s*$/, ''),
+        replacements: resolved.replacements,
+        bind: queryOptions.bind,
+        include: snapshotIncludes(queryOptions.include || []),
+      };
+    }
+    if (positionalReplacements instanceof PositionalReplacements) queryOptions.replacements = resolved.replacements;
+    delete queryOptions[ROOT_ELIGIBILITY_QUERY_CAPTURE];
     return this.sequelize.query(resolved.sql, queryOptions);
   };
 
