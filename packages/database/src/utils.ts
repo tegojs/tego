@@ -98,8 +98,9 @@ export function patchSequelizeQueryInterface(db: Database) {
     // mapping on this request's plan for all subsequent hydration statements.
     const queryOptions = { ...options, type: QueryTypes.SELECT, model };
     const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
-    queryOptions.replacements = positionalReplacements.resolve(sql, options.replacements);
-    return this.sequelize.query(sql, queryOptions);
+    const resolved = positionalReplacements.resolve(sql, options.replacements);
+    queryOptions.replacements = resolved.replacements;
+    return this.sequelize.query(resolved.sql, queryOptions);
   };
 
   if (db.inDialect('postgres')) {

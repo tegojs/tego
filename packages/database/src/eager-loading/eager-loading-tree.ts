@@ -98,6 +98,7 @@ interface EagerLoadingNode {
   filterIncludes?: IncludeOptions[];
   inspectInheritAttribute?: boolean;
   includeOptions?: any;
+  isPivotFilter?: boolean;
 }
 
 function requiredIncludes(includes: Includeable[] = []): IncludeOptions[] {
@@ -437,6 +438,7 @@ export class EagerLoadingTree {
           filterIncludes: requiredIncludes(include.include),
           children: [],
           includeOption: include.options || {},
+          isPivotFilter: include.isPivotFilter === true,
         });
         child.filterIncludes = reloadFilterIncludes(child);
 
@@ -579,7 +581,7 @@ export class EagerLoadingTree {
               [Op.and]: [{ [primaryKey]: ids.map((i) => i.pk) }, this.rootQueryOptions?.where || {}],
             },
             attributes: [primaryKey],
-            group: [`${node.model.name}.${primaryKeyField}`],
+            group,
             include: eligibilityIncludes(includeForAll),
             includeIgnoreAttributes: false,
             subQuery: false,
@@ -808,9 +810,9 @@ export class EagerLoadingTree {
         const associationType = association.associationType;
 
         const setParentAccessor = (parentInstance) => {
-          const key = association.as;
+          const key = node.isPivotFilter ? association.options.realAs : association.as;
 
-          const children = parentInstance.getDataValue(association.as);
+          const children = parentInstance.getDataValue(key);
 
           if (association.isSingleAssociation) {
             const isEmpty = !children;
@@ -912,7 +914,7 @@ export class EagerLoadingTree {
       }
 
       // skip pivot attributes
-      if (node.association?.as === '_pivot_') {
+      if (node.isPivotFilter) {
         return;
       }
 
@@ -923,7 +925,9 @@ export class EagerLoadingTree {
         return;
       }
 
-      const nodeChildrenAs = node.children.map((child) => child.association.as);
+      const nodeChildrenAs = node.children.map((child) =>
+        child.isPivotFilter ? child.association.options.realAs : child.association.as,
+      );
 
       const includeAttributes = [...nodeRawAttributes, ...nodeChildrenAs];
 

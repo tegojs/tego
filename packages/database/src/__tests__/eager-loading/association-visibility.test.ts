@@ -1,6 +1,8 @@
 import Database, { mockDatabase } from '@tachybase/database';
 
-import { Op, Sequelize, type BelongsTo, type BelongsToMany } from 'sequelize';
+import { HasOne, Op, Sequelize, type BelongsTo, type BelongsToMany } from 'sequelize';
+
+import type { BelongsToManyRepository } from '../../relation-repository/belongs-to-many-repository';
 
 describe('association visibility across query phases', () => {
   let db: Database;
@@ -445,6 +447,88 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([1, 3]);
     expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
+  });
+
+  it('resolves a positional pivot predicate first encountered in an optional expansion', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      include: [
+        {
+          association: 'targets',
+          required: false,
+          through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
+        },
+      ],
+      replacements: [3],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2, 3]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[3], [], [3]]);
+  });
+
+  it.each([false, true])(
+    'binds raw positional predicates added by finder hooks with planned parameters: %s',
+    async (mixed) => {
+      const { sources } = await setup();
+      sources.model.addHook('beforeFindAfterOptions', 'positional-root-policy', (options) => {
+        options.where = { [Op.and]: [options.where || {}, Sequelize.literal('"sources"."id" > ?')] };
+      });
+      const rows = await sources.repository.find({
+        include: [
+          {
+            association: 'targets',
+            required: true,
+            where: mixed ? Sequelize.literal('"targets"."tenantId" = ?') : { tenantId: 'A' },
+          },
+        ],
+        replacements: mixed ? ['A', 1] : [1],
+        appends: ['targets'],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([3]);
+      expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
+    },
+  );
+
+  it('keeps relation membership mandatory when a policy uses the pivot alias', async () => {
+    const { sources, targets } = await setup();
+    const optionalPolicy = new HasOne(targets.model, db.getModel('owners'), {
+      as: '_pivot_',
+      foreignKey: 'id',
+      sourceKey: 'ownerId',
+    });
+    const repository = sources.repository.relation<BelongsToManyRepository>('targets').of(2);
+    const options = {
+      include: [{ association: optionalPolicy, required: false, attributes: [] }],
+      sort: ['id'],
+    };
+    const [rows, count] = await repository.findAndCount(options);
+
+    expect(count).toBe(1);
+    expect(rows.map((row) => row.id)).toEqual([2]);
+    expect(rows[0].get('links')).toMatchObject({ sourceId: 2, targetId: 2 });
+  });
+
+  it('preserves association grouping used by HAVING during eligibility revalidation', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+      { id: 3, tenantId: 'A', sourceId: 3 },
+    ]);
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      sort: ['notes.id', 'id'],
+      having: Sequelize.where(Sequelize.col('notes.id'), Op.eq, 2),
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+    expect(rows[0].get('notes')).toBeUndefined();
   });
 
   it('does not forward root-only bind parameters to unrelated association queries', async () => {
