@@ -1,6 +1,6 @@
 import Database, { mockDatabase } from '@tachybase/database';
 
-import { HasOne, Op, Sequelize, type BelongsTo, type BelongsToMany } from 'sequelize';
+import { HasOne, Op, Sequelize, type BelongsTo, type BelongsToMany, type IncludeOptions } from 'sequelize';
 
 import type { BelongsToManyRepository } from '../../relation-repository/belongs-to-many-repository';
 
@@ -493,6 +493,28 @@ describe('association visibility across query phases', () => {
       expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
     },
   );
+
+  it('binds a hook placeholder before the planned root predicate in generated SQL', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'positional-association-policy', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      if (targetInclude) (targetInclude as IncludeOptions).where = Sequelize.literal('"target"."id" > ?');
+    });
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
+      include: [{ association: 'target', required: true }],
+      replacements: [0, 2],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+  });
 
   it('keeps relation membership mandatory when a policy uses the pivot alias', async () => {
     const { sources, targets } = await setup();

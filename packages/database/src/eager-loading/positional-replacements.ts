@@ -80,7 +80,14 @@ export class PositionalReplacements {
           if (this.resolved && Object.prototype.hasOwnProperty.call(this.resolved, name)) {
             return this.resolved[name];
           }
-          const value = plannedNames.has(name) ? values[this.nextReplacementIndex++] : values[positionalIndex];
+          let value: unknown;
+          if (plannedNames.has(name)) {
+            const replacementIndex = Math.max(this.nextReplacementIndex, positionalIndex);
+            this.nextReplacementIndex = replacementIndex + 1;
+            value = values[replacementIndex];
+          } else {
+            value = values[positionalIndex];
+          }
           if (Object.prototype.hasOwnProperty.call(replacements, name) && !lodash.isEqual(replacements[name], value)) {
             throw new Error('Repeated positional replacements must have equal values; use named replacements instead');
           }
