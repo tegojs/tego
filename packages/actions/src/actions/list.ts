@@ -5,7 +5,7 @@ import { Op, QueryTypes } from 'sequelize';
 
 import { Context } from '..';
 import { DEFAULT_PAGE, DEFAULT_PER_PAGE } from '../constants';
-import { getRepositoryFromParams, pageArgsToLimitArgs } from '../utils';
+import { getRepositoryFromParams, pageArgsToLimitArgs, repositoryQueryOptions } from '../utils';
 
 function totalPage(total, pageSize): number {
   return Math.ceil(total / pageSize);
@@ -70,7 +70,7 @@ function findArgs(ctx: Context) {
   }
   const { tree, fields, filter, appends, except, sort } = params;
 
-  return { tree, filter, fields, appends, except, sort };
+  return { ...repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
 }
 
 async function listWithPagination(ctx: Context) {
@@ -104,6 +104,7 @@ async function listWithPagination(ctx: Context) {
     if (Object.entries(params).length) {
       const getParent = async (filter = {}) => {
         const data = await repository.find({
+          ...repositoryQueryOptions(ctx),
           filter: filter,
         });
         dataIds = data.map((item) => item.id);
@@ -159,6 +160,7 @@ async function listWithPagination(ctx: Context) {
         },
       };
       const [rows, count] = await repository.findAndCount({
+        ...repositoryQueryOptions(ctx),
         filter: where,
         appends: options.appends || [],
       });

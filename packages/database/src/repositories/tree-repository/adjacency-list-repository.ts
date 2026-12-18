@@ -23,7 +23,7 @@ export class AdjacencyListRepository extends Repository {
     return `WITH RECURSIVE cte AS (
       SELECT ${q(targetKeyField)}, ${q(foreignKeyField)}
       FROM ${tableName}
-      WHERE ${q(targetKeyField)} IN (${nodeIds.join(',')})
+      WHERE ${q(targetKeyField)} IN (${nodeIds.map((id) => db.sequelize.escape(id)).join(',')})
       UNION ALL
       SELECT t.${q(targetKeyField)}, t.${q(foreignKeyField)}
       FROM ${tableName} AS t
@@ -175,7 +175,7 @@ export class AdjacencyListRepository extends Repository {
     return `
       WITH RECURSIVE cte AS (SELECT ${q(primaryKey)}, ${q(foreignKeyField)}, 1 AS level
                              FROM ${collection.quotedTableName()}
-                             WHERE ${q(foreignKeyField)} IN (${rootIds.join(',')})
+                             WHERE ${q(foreignKeyField)} IN (${rootIds.map((id) => this.database.sequelize.escape(id)).join(',')})
                              UNION ALL
                              SELECT t.${q(primaryKey)}, t.${q(foreignKeyField)}, cte.level + 1 AS level
                              FROM ${collection.quotedTableName()} t

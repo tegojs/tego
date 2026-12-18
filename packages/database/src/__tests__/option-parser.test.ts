@@ -1,3 +1,5 @@
+import { Op } from 'sequelize';
+
 import { Collection } from '../collection';
 import { Database } from '../database';
 import { OptionsParser } from '../options-parser';
@@ -238,6 +240,172 @@ describe('option parser', () => {
 
       expect(params['include'][0]['attributes']['exclude']).toContain('id');
     });
+  });
+
+  it('applies association exclusions to trusted includes without appends', () => {
+    const parser = new OptionsParser(
+      {
+        include: [{ association: 'user', where: { name: 'Alice' }, required: true }],
+        except: ['user.name'],
+      },
+      { collection: Post },
+    );
+
+    const { include } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'user',
+      where: { name: 'Alice' },
+      required: true,
+      attributes: { include: [], exclude: ['name'] },
+    });
+  });
+
+  it.each([false, true])('converts nested policy predicates with singleton includes: %s', (singleton) => {
+    const nested = {
+      association: 'posts',
+      where: { title: 'visible' },
+      filterWhere: { title: { [Op.ne]: 'blocked' } },
+      fromFilter: true,
+      include: [{ association: 'user', selectionOnly: true, where: { name: 'Alice' } }],
+    };
+    const converted = OptionsParser.toRootQueryIncludes([
+      {
+        association: 'comments',
+        selectionOnly: true,
+        required: false,
+        where: { content: 'visible' },
+        include: singleton ? nested : [nested],
+      } as any,
+    ]);
+
+    expect(converted).toEqual([
+      {
+        association: 'comments',
+        required: false,
+        where: { content: 'visible' },
+        include: [
+          {
+            association: 'posts',
+            where: { [Op.and]: [{ title: 'visible' }, { title: { [Op.ne]: 'blocked' } }] },
+            include: [{ association: 'user', where: { name: 'Alice' } }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('preserves append options and trusted options when promoting a policy include', () => {
+    const options = {
+      appends: ['comments(sort=-id&recursively=true)'],
+      include: [
+        {
+          association: 'comments',
+          selectionOnly: true,
+          attributes: { include: [] },
+          where: { content: 'visible' },
+          required: false,
+          options: { sort: 'id' },
+        },
+      ] as any,
+    };
+    const parser = new OptionsParser(options, { collection: Post });
+
+    const { include } = parser.toSequelizeParams();
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'comments',
+      where: { content: 'visible' },
+      required: false,
+      options: { sort: 'id', recursively: 'true' },
+    });
+    expect(include[0].selectionOnly).toBeUndefined();
+    expect(options.include[0].options).toEqual({ sort: 'id' });
+    expect(options.include[0]).toMatchObject({ selectionOnly: true, attributes: { include: [] } });
+
+    const reused = new OptionsParser({ include: options.include } as any, { collection: Post }).toSequelizeParams();
+    expect(reused.include[0].options).toEqual({ sort: 'id' });
+    expect(reused.include[0].attributes).toEqual({ include: [] });
+  });
+
+  it('merges filter includes with trusted includes before expanding the association', () => {
+    const parser = new OptionsParser(
+      {
+        filter: { 'comments.content': 'matched' },
+        include: [
+          {
+            association: 'comments',
+            where: { content: 'visible' },
+            required: false,
+            selectionOnly: true,
+          },
+        ] as any,
+        appends: ['comments'],
+      },
+      { collection: Post },
+    );
+
+    const { include } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0]).toMatchObject({
+      association: 'comments',
+      where: { content: 'visible' },
+      required: false,
+      attributes: { include: [] },
+    });
+    expect(include[0].fromFilter).toBeUndefined();
+    expect(include[0].selectionOnly).toBeUndefined();
+  });
+
+  it('merges filter and explicit association-object includes by alias without sharing filter predicates', () => {
+    const commentsAssociation = Post.model.associations.comments;
+    const postsAssociation = Comment.model.associations.posts;
+    const parser = new OptionsParser(
+      {
+        filter: { 'comments.content': 'B', 'comments.posts.title': 'matched' },
+        include: [
+          {
+            association: 'comments',
+            fromFilter: true,
+            where: { tenantId: 'B' },
+            include: [{ association: 'posts', fromFilter: true, where: { title: 'matched' } }],
+          },
+          {
+            association: commentsAssociation,
+            required: false,
+            where: { tenantId: 'A' },
+            include: [{ association: postsAssociation, where: { title: 'visible' } }],
+          },
+        ] as any,
+        appends: ['comments.posts'],
+      },
+      { collection: Post },
+    );
+
+    const { include, where } = parser.toSequelizeParams();
+
+    expect(include).toHaveLength(1);
+    expect(include[0].association).toBe(commentsAssociation);
+    expect(include[0].where).toEqual({ tenantId: 'A' });
+    expect(include[0].fromFilter).toBeUndefined();
+    expect(include[0].include).toHaveLength(1);
+    expect(include[0].include[0].association).toBe(postsAssociation);
+    expect(include[0].include[0].where).toEqual({ title: 'visible' });
+    expect(include[0].include[0].filterWhere).toEqual({ title: 'matched' });
+    expect(include[0].include[0].fromFilter).toBeUndefined();
+    expect(where).toMatchObject({
+      '$comments.content$': 'B',
+      '$comments.posts.title$': 'matched',
+    });
+
+    const filterOnly = OptionsParser.mergeIncludes([
+      { association: 'comments', fromFilter: true, where: { content: 'matched' } } as any,
+    ]) as any[];
+    expect(filterOnly).toHaveLength(1);
+    expect(filterOnly[0].fromFilter).toBe(true);
+    expect(filterOnly[0].where).toEqual({ content: 'matched' });
   });
 
   test('option parser with multiple association', () => {

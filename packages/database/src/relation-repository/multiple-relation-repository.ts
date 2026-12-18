@@ -1,5 +1,5 @@
 import lodash from 'lodash';
-import { HasOne, MultiAssociationAccessors, Sequelize, Transaction, Transactionable } from 'sequelize';
+import { HasOne, IncludeOptions, MultiAssociationAccessors, Sequelize, Transaction, Transactionable } from 'sequelize';
 
 import injectTargetCollection from '../decorators/target-collection-decorator';
 import {
@@ -32,9 +32,23 @@ export abstract class MultipleRelationRepository extends RelationRepository {
     const targetRepository = this.targetCollection.repository;
 
     const association = this.association as any;
+    const includes = lodash.castArray(options?.include || []);
+    const aliases = new Set(
+      includes.map((include) => {
+        if (typeof include === 'string') return include;
+        const candidate = include as IncludeOptions;
+        return typeof candidate.association === 'string'
+          ? candidate.association
+          : candidate.association?.as || candidate.as;
+      }),
+    );
+    let pivotAlias = '_pivot_';
+    while (aliases.has(pivotAlias) || this.targetModel.associations[pivotAlias]) {
+      pivotAlias = `_${pivotAlias}`;
+    }
 
     const oneFromTargetOptions = {
-      as: '_pivot_',
+      as: pivotAlias,
       foreignKey: association.otherKey,
       sourceKey: association.targetKey,
       realAs: association.through.model.name,
@@ -45,14 +59,15 @@ export abstract class MultipleRelationRepository extends RelationRepository {
     const appendFilter = {
       isPivotFilter: true,
       association: pivotAssoc,
+      required: true,
       where: {
         [association.foreignKey]: this.sourceKeyValue,
       },
     };
 
     return targetRepository.find({
-      include: [appendFilter],
       ...options,
+      include: [...includes, appendFilter],
     });
   }
 

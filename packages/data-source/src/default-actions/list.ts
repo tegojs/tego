@@ -1,4 +1,4 @@
-import { Context } from '@tachybase/actions';
+import { Context, utils } from '@tachybase/actions';
 import { assign } from '@tachybase/utils';
 
 import { getRepositoryFromParams, pageArgsToLimitArgs } from './utils';
@@ -24,7 +24,7 @@ function findArgs(ctx: Context) {
 
   const { tree, fields, filter, appends, except, sort } = params;
 
-  return { tree, filter, fields, appends, except, sort };
+  return { ...utils.repositoryQueryOptions(ctx), tree, filter, fields, appends, except, sort };
 }
 
 async function listWithPagination(ctx: Context) {

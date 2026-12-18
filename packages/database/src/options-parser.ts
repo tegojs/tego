@@ -1,6 +1,17 @@
 import lodash from 'lodash';
 import qs from 'qs';
-import { FindAttributeOptions, Model, ModelStatic, Op, Sequelize } from 'sequelize';
+import {
+  Association,
+  FindAttributeOptions,
+  Includeable,
+  IncludeOptions,
+  IncludeThroughOptions,
+  Model,
+  ModelStatic,
+  Op,
+  Sequelize,
+  WhereOptions,
+} from 'sequelize';
 
 import { Collection } from './collection';
 import { Database } from './database';
@@ -12,6 +23,74 @@ const debug = require('debug')('noco-database');
 interface OptionsParserContext {
   collection: Collection;
   targetKey?: string;
+}
+
+type IncludeOptionsWithPolicy = IncludeOptions & {
+  fromFilter?: boolean;
+  filterWhere?: WhereOptions;
+  selectionOnly?: boolean;
+  options?: object;
+};
+
+function cloneIncludeOptions(include: IncludeOptionsWithPolicy): IncludeOptionsWithPolicy {
+  return {
+    ...include,
+    ...(include.attributes
+      ? {
+          attributes: Array.isArray(include.attributes)
+            ? [...include.attributes]
+            : {
+                ...include.attributes,
+                include: include.attributes.include ? [...include.attributes.include] : undefined,
+                exclude: include.attributes.exclude ? [...include.attributes.exclude] : undefined,
+              },
+        }
+      : {}),
+    ...(include.include ? { include: lodash.castArray(include.include) } : {}),
+    ...(include.options ? { options: { ...include.options } } : {}),
+    ...(include.through ? { through: { ...include.through } } : {}),
+  };
+}
+
+function includeAssociationName(include: Includeable): string | undefined {
+  if (typeof include === 'string') {
+    return include;
+  }
+
+  if (!include || typeof include !== 'object') {
+    return undefined;
+  }
+
+  if ('associationType' in include && 'as' in include) {
+    return (include as Association).as;
+  }
+
+  const options = include as IncludeOptionsWithPolicy;
+  if (typeof options.association === 'string') {
+    return options.association;
+  }
+
+  return options.association?.as || options.as;
+}
+
+function mergeWhereOptions(left: WhereOptions | undefined, right: WhereOptions | undefined): WhereOptions | undefined {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  return { [Op.and]: [left, right] };
+}
+
+function mergeThroughOptions(
+  left: IncludeThroughOptions | undefined,
+  right: IncludeThroughOptions | undefined,
+): IncludeThroughOptions | undefined {
+  if (!left) return right;
+  if (!right) return left;
+
+  return {
+    ...left,
+    ...right,
+    where: mergeWhereOptions(left.where, right.where),
+  };
 }
 
 export class OptionsParser {
@@ -36,6 +115,141 @@ export class OptionsParser {
       },
     });
     this.context = context;
+  }
+
+  static mergeIncludes(includes: Includeable[] = []): Includeable[] {
+    const merged: Includeable[] = [];
+
+    for (const rawInclude of includes) {
+      const include: Includeable =
+        typeof rawInclude === 'string'
+          ? { association: rawInclude }
+          : rawInclude && typeof rawInclude === 'object' && 'associationType' in rawInclude && 'as' in rawInclude
+            ? { association: rawInclude as Association }
+            : rawInclude;
+      const associationName = includeAssociationName(include);
+      const index = associationName
+        ? merged.findIndex((existing) => includeAssociationName(existing) === associationName)
+        : -1;
+
+      if (index === -1) {
+        merged.push(include);
+        continue;
+      }
+
+      const current = merged[index] as IncludeOptionsWithPolicy;
+      const update = include as IncludeOptionsWithPolicy;
+      const isFilterAndExplicitMerge = Boolean(current.fromFilter) !== Boolean(update.fromFilter);
+      const filterWhere = mergeWhereOptions(
+        current.fromFilter ? (current.filterWhere ?? current.where) : current.filterWhere,
+        update.fromFilter ? (update.filterWhere ?? update.where) : update.filterWhere,
+      );
+      const where = isFilterAndExplicitMerge
+        ? current.fromFilter
+          ? update.where
+          : current.where
+        : current.fromFilter && update.fromFilter
+          ? undefined
+          : mergeWhereOptions(current.where, update.where);
+      const through = mergeThroughOptions(current.through, update.through);
+      const required =
+        current.required === true || update.required === true ? true : (update.required ?? current.required);
+      const currentIncludes = current.include ? lodash.castArray(current.include) : [];
+      const updateIncludes = update.include ? lodash.castArray(update.include) : [];
+      const nestedIncludes = currentIncludes.length > 0 || updateIncludes.length > 0;
+
+      const next: IncludeOptionsWithPolicy = {
+        ...current,
+        ...update,
+        attributes: update.attributes ?? current.attributes,
+        where,
+        ...(filterWhere ? { filterWhere } : {}),
+        through,
+        ...(nestedIncludes ? { include: OptionsParser.mergeIncludes([...currentIncludes, ...updateIncludes]) } : {}),
+        ...(current.selectionOnly || update.selectionOnly ? { selectionOnly: true } : {}),
+      };
+
+      if (current.fromFilter && update.fromFilter) {
+        next.fromFilter = true;
+      } else {
+        delete next.fromFilter;
+      }
+
+      if (required === undefined) {
+        delete next.required;
+      } else {
+        next.required = required;
+      }
+
+      merged[index] = next;
+    }
+
+    return merged;
+  }
+
+  static toRootQueryIncludes(includes: Includeable | Includeable[] = []): Includeable[] {
+    return lodash.castArray(includes).map((include) => {
+      if (typeof include === 'string') {
+        return { association: include };
+      }
+
+      if (!include || typeof include !== 'object' || 'all' in include) {
+        return include;
+      }
+
+      if ('associationType' in include && 'as' in include) {
+        return { association: include as Association };
+      }
+
+      const { filterWhere, fromFilter, selectionOnly, ...options } = include as IncludeOptionsWithPolicy;
+      const where = mergeWhereOptions(options.where, filterWhere);
+
+      return {
+        ...options,
+        ...(where === undefined ? {} : { where }),
+        ...(options.include ? { include: OptionsParser.toRootQueryIncludes(options.include) } : {}),
+      };
+    });
+  }
+
+  static normalizeAssociationIncludes(includes: Includeable | Includeable[], model: ModelStatic<any>): Includeable[] {
+    return lodash.castArray(includes).map((include) => {
+      if (typeof include === 'string') {
+        return include;
+      }
+
+      if (!include || typeof include !== 'object' || 'all' in include) {
+        return include;
+      }
+
+      if ('associationType' in include && 'as' in include) {
+        return include;
+      }
+
+      const options = include as IncludeOptionsWithPolicy;
+      const association =
+        (typeof options.association === 'string' ? model.associations[options.association] : options.association) ||
+        (options.as ? model.associations[options.as] : undefined);
+      const normalizeModelAlias = !options.association && Boolean(options.model && options.as && association);
+      const matchesTarget = !options.model || !association || options.model === association.target;
+      const normalized = cloneIncludeOptions(options);
+
+      if (association && matchesTarget && normalizeModelAlias) {
+        normalized.association = association;
+        delete normalized.model;
+        delete normalized.as;
+      }
+
+      const nestedModel = association?.target || options.model;
+      if (normalized.include && nestedModel) {
+        normalized.include = OptionsParser.normalizeAssociationIncludes(
+          normalized.include,
+          nestedModel as ModelStatic<any>,
+        );
+      }
+
+      return normalized;
+    });
   }
 
   static appendInheritInspectAttribute(include, collection): any {
@@ -107,16 +321,13 @@ export class OptionsParser {
       };
     }
 
-    if (queryParams.include && !this.options?.include) {
-      this.options.include = [];
-    }
-
-    if (this.options?.include) {
-      if (!queryParams.include) {
-        queryParams.include = [];
-      }
-
-      queryParams.include.push(...lodash.castArray(this.options.include));
+    if (queryParams.include || this.options?.include) {
+      queryParams.include = OptionsParser.mergeIncludes([
+        ...(queryParams.include || []),
+        ...(this.options?.include
+          ? OptionsParser.normalizeAssociationIncludes(lodash.castArray(this.options.include), this.model)
+          : []),
+      ]);
     }
 
     return this.parseSort(this.parseFields(queryParams));
@@ -271,26 +482,31 @@ export class OptionsParser {
       const association = exceptPath[0];
       const lastLevel = exceptPath.length <= 2;
 
-      const existIncludeIndex = queryParams['include'].findIndex((include) => include['association'] === association);
+      const includes = queryParams['include'] || [];
+      const existIncludeIndex = includes.findIndex((include) => includeAssociationName(include) === association);
 
       if (existIncludeIndex === -1) {
         // if include not exists, ignore this except
         return;
       }
 
+      const include = includes[existIncludeIndex];
+
       if (lastLevel) {
         // if it not have exclude form
-        if (Array.isArray(queryParams['include'][existIncludeIndex]['attributes'])) {
+        if (Array.isArray(include['attributes'])) {
           return;
-        } else {
-          if (!queryParams['include'][existIncludeIndex]['attributes']['exclude']) {
-            queryParams['include'][existIncludeIndex]['attributes']['exclude'] = [];
-          }
-
-          queryParams['include'][existIncludeIndex]['attributes']['exclude'].push(exceptPath[1]);
         }
+
+        if (!include['attributes']) {
+          include['attributes'] = { include: [], exclude: [] };
+        } else if (!include['attributes']['exclude']) {
+          include['attributes']['exclude'] = [];
+        }
+
+        include['attributes']['exclude'].push(exceptPath[1]);
       } else {
-        setExcept(queryParams['include'][existIncludeIndex], exceptPath.filter((_, index) => index !== 0).join('.'));
+        setExcept(include, exceptPath.filter((_, index) => index !== 0).join('.'));
       }
     };
 
@@ -367,12 +583,27 @@ export class OptionsParser {
       }
 
       let existIncludeIndex = queryParams['include'].findIndex(
-        (include) => include['association'] === appendAssociation,
+        (include) => includeAssociationName(include) === appendAssociation,
       );
 
       // if include from filter, remove fromFilter attribute
       if (existIncludeIndex !== -1) {
-        delete queryParams['include'][existIncludeIndex]['fromFilter'];
+        const existingInclude = cloneIncludeOptions(
+          queryParams['include'][existIncludeIndex] as IncludeOptionsWithPolicy,
+        );
+        queryParams['include'][existIncludeIndex] = existingInclude;
+        if (lastLevel && appendWithOptions.options) {
+          existingInclude.options = { ...appendWithOptions.options, ...existingInclude.options };
+        }
+        if (existingInclude.fromFilter && existingInclude.where) {
+          existingInclude.filterWhere = mergeWhereOptions(existingInclude.filterWhere, existingInclude.where);
+          delete existingInclude.where;
+        }
+        delete existingInclude['fromFilter'];
+        if (existingInclude.selectionOnly) {
+          delete existingInclude.attributes;
+        }
+        delete existingInclude['selectionOnly'];
 
         // set include attributes to all attributes
         if (
@@ -450,11 +681,10 @@ export class OptionsParser {
           nextAppend += appendWithOptions.raw;
         }
 
-        setInclude(
-          model.associations[queryParams['include'][existIncludeIndex].association].target,
-          queryParams['include'][existIncludeIndex],
-          nextAppend,
-        );
+        const includeAssociation = queryParams['include'][existIncludeIndex].association;
+        const association =
+          typeof includeAssociation === 'string' ? model.associations[includeAssociation] : includeAssociation;
+        setInclude(association.target, queryParams['include'][existIncludeIndex], nextAppend);
       }
     };
 

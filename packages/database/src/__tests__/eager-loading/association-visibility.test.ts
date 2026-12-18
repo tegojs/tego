@@ -1,0 +1,1149 @@
+import Database, { mockDatabase } from '@tachybase/database';
+
+import { HasOne, Op, Sequelize, type BelongsTo, type BelongsToMany, type IncludeOptions } from 'sequelize';
+
+import type { BelongsToManyRepository } from '../../relation-repository/belongs-to-many-repository';
+
+describe('association visibility across query phases', () => {
+  let db: Database;
+
+  beforeEach(async () => {
+    db = mockDatabase();
+    await db.clean({ drop: true });
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  async function setup(mappedKeys = false) {
+    const primaryKey = (field: string) =>
+      mappedKeys ? [{ name: 'id', type: 'bigInt', primaryKey: true, autoIncrement: true, field }] : [];
+    const owners = db.collection({
+      name: 'owners',
+      autoGenId: !mappedKeys,
+      fields: [...primaryKey('owner_pk'), { type: 'string', name: 'tenantId' }],
+    });
+    const targets = db.collection({
+      name: 'targets',
+      autoGenId: !mappedKeys,
+      fields: [
+        ...primaryKey('target_pk'),
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'owner', target: 'owners' },
+      ],
+    });
+    const sources = db.collection({
+      name: 'sources',
+      autoGenId: !mappedKeys,
+      fields: [
+        ...primaryKey('source_pk'),
+        { type: 'string', name: 'name' },
+        { type: 'belongsTo', name: 'target', target: 'targets' },
+        { type: 'belongsToMany', name: 'targets', target: 'targets', through: 'links' },
+        { type: 'hasMany', name: 'notes', target: 'visibilityNotes' },
+        { type: 'hasMany', name: 'labels', target: 'visibilityLabels' },
+      ],
+    });
+    const visibilityNotes = db.collection({
+      name: 'visibilityNotes',
+      fields: [
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'source', target: 'sources' },
+      ],
+    });
+    const visibilityLabels = db.collection({
+      name: 'visibilityLabels',
+      fields: [
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'source', target: 'sources' },
+      ],
+    });
+    await db.sync();
+    await owners.model.bulkCreate([
+      { id: 1, tenantId: 'A' },
+      { id: 2, tenantId: 'B' },
+    ]);
+    await targets.model.bulkCreate([
+      { id: 1, tenantId: 'A', ownerId: 2 },
+      { id: 2, tenantId: 'B', ownerId: 1 },
+      { id: 3, tenantId: 'A', ownerId: 1 },
+    ]);
+    await sources.repository.create({
+      values: [
+        { id: 1, name: 'one', targetId: 1, targets: [1, 2, 3] },
+        { id: 2, name: 'two', targetId: 2, targets: [2] },
+        { id: 3, name: 'three', targetId: 3, targets: [1, 3] },
+      ],
+    });
+    return { sources, targets, visibilityNotes, visibilityLabels };
+  }
+
+  it.each(['target', 'targets'])(
+    'preserves optional %s filters and nested visibility during paging',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { name: { $ne: 'absent' } },
+        include: [
+          {
+            association,
+            required: false,
+            where: { [Op.and]: [{ tenantId: 'A' }] },
+            include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }],
+          },
+        ],
+        appends: [association, `${association}.owner`],
+        sort: ['id'],
+        limit: 1,
+        offset: 1,
+      };
+      const [rows, count] = await sources.repository.findAndCount(options);
+      expect(count).toBe(3);
+      expect(rows.map((row) => row.id)).toEqual([2]);
+      expect(rows[0].get(association)).toEqual(association === 'target' ? null : []);
+      const first = await sources.repository.findOne({ ...options, offset: 0 });
+      const expanded = association === 'target' ? [first.get(association)] : first.get(association);
+      expect(expanded.map((row) => row.id)).toEqual(association === 'target' ? [1] : [1, 3]);
+      expect(expanded[0].get('owner')).toBeNull();
+    },
+  );
+
+  it.each(['target', 'targets'])(
+    'keeps required %s visibility in list and count with a root filter',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { name: { $ne: 'absent' } },
+        include: [{ association, where: { [Op.and]: [{ tenantId: 'A' }] }, required: true }],
+        appends: [association],
+        sort: ['id'],
+        limit: 1,
+      };
+      const [rows, count] = await sources.repository.findAndCount(options);
+      expect(count).toBe(2);
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect((await sources.repository.find({ ...options, offset: 1 })).map((row) => row.id)).toEqual([3]);
+    },
+  );
+
+  it('rechecks association eligibility when hydrating IDs selected by the first query', async () => {
+    const { sources, targets } = await setup();
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterSelection) {
+        afterSelection = false;
+        await targets.model.update({ tenantId: 'B' }, { where: { tenantId: 'A' } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(findAll).toHaveBeenCalledTimes(2);
+      expect(rows).toEqual([]);
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
+  it.each(['object', 'named replacement'])(
+    'reuses finder-hook visibility changes during root hydration with %s predicates',
+    async (predicateKind) => {
+      const { sources } = await setup();
+      sources.model.addHook('beforeFindAfterOptions', 'replace-required-visibility', (options) => {
+        if (!Array.isArray(options.include)) return;
+        const targetInclude = options.include.find((include) => {
+          if (!include || typeof include !== 'object' || !('association' in include)) return false;
+          const association = (include as IncludeOptions).association;
+          return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+        });
+        if (!targetInclude) return;
+
+        (targetInclude as IncludeOptions).where =
+          predicateKind === 'object' ? { tenantId: 'B' } : Sequelize.literal('"targets"."tenantId" = :tenant');
+      });
+
+      const rows = await sources.repository.find({
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        ...(predicateKind === 'named replacement' ? { replacements: { tenant: 'B' } } : {}),
+        appends: ['targets'],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1, 2]);
+      expect(rows.every((row) => row.get('targets').every((target) => target.tenantId === 'B'))).toBe(true);
+    },
+  );
+
+  it('uses finder-hook replacements when reloading an expanded association', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'replace-expanded-target-tenant', (options) => {
+      if (!Array.isArray(options.include)) return;
+      const targetsInclude = options.include.find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      }) as IncludeOptions | undefined;
+      if (!targetsInclude) return;
+
+      targetsInclude.where = Sequelize.literal('"targets"."tenantId" = :tenant');
+      options.replacements = { ...(options.replacements || {}), tenant: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+      replacements: { tenant: 'A' },
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
+  });
+
+  it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
+    const { sources } = await setup();
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterSelection) {
+        afterSelection = false;
+        await sources.model.update({ name: 'now-hidden' }, { where: { id: 1 } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        filter: { name: 'one' },
+        include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(findAll).toHaveBeenCalledTimes(2);
+      expect(rows).toEqual([]);
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
+  it('rechecks multiple to-many predicates without joining them into the hydration query', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 1 },
+    ]);
+    await visibilityLabels.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 1 },
+    ]);
+
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterSelection) {
+        afterSelection = false;
+        await visibilityNotes.model.update({ tenantId: 'B' }, { where: { sourceId: 1 } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        include: [
+          { association: 'notes', required: true, where: { tenantId: 'A' } },
+          { association: 'labels', required: true, where: { tenantId: 'A' } },
+        ],
+        sort: ['id'],
+      });
+
+      expect(rows).toEqual([]);
+      expect(findAll).toHaveBeenCalledTimes(2);
+      expect(findAll.mock.calls[1][0].include).toEqual([]);
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
+  it('preserves the selected root order without hydrating association sort joins', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      sort: ['targets.tenantId', 'id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows.every((row) => row.get('targets') === undefined)).toBe(true);
+  });
+
+  it('retains sort joins referenced by the root predicate during eligibility revalidation', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      where: Sequelize.where(Sequelize.col('targets.tenantId'), Op.eq, 'A'),
+      sort: ['targets.tenantId', 'id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows.every((row) => row.get('targets') === undefined)).toBe(true);
+  });
+
+  it.each([
+    ['column', 'links'],
+    ['literal', 'links'],
+    ['column', 'policyLinks'],
+    ['literal', 'policyLinks'],
+  ])('evaluates a %s pivot predicate under the %s join alias during expansion', async (kind, throughAlias) => {
+    const { sources } = await setup();
+    const association = sources.model.associations.targets as BelongsToMany;
+    const where =
+      kind === 'column'
+        ? Sequelize.where(Sequelize.col(`targets.${throughAlias}.${association.otherKey}`), Op.eq, 3)
+        : Sequelize.literal(`"targets->${throughAlias}"."${association.otherKey}" = 3`);
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['targets'],
+      include: [{ association: 'targets', required: true, through: { as: throughAlias, where } }],
+    });
+
+    expect(row.id).toBe(1);
+    expect(row.get('targets').map((target) => target.id)).toEqual([3]);
+    expect(row.get('targets')[0].get(`targets->${throughAlias}`)).toBeUndefined();
+  });
+
+  it('retains the full pivot alias path for a nested many-to-many expansion', async () => {
+    await setup();
+    const folders = db.collection({
+      name: 'visibilityFolders',
+      fields: [{ type: 'belongsTo', name: 'source', target: 'sources' }],
+    });
+    await db.sync();
+    await folders.model.create({ id: 1, sourceId: 1 });
+
+    const row = await folders.repository.findOne({
+      filterByTk: 1,
+      appends: ['source.targets'],
+      include: [
+        {
+          association: 'source',
+          required: true,
+          include: [
+            {
+              association: 'targets',
+              required: true,
+              through: {
+                where: Sequelize.where(Sequelize.col('source->targets->links.targetId'), Op.eq, 3),
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(
+      row
+        .get('source')
+        .get('targets')
+        .map((target) => target.id),
+    ).toEqual([3]);
+  });
+
+  it.each([
+    ['replacements', { replacements: { tenant: 'A' } }, ':tenant', false],
+    ['bind', { bind: { tenant: 'A' } }, '$tenant', false],
+    ['replacements with expansion', { replacements: { tenant: 'A' } }, ':tenant', true],
+    ['bind with expansion', { bind: { tenant: 'A' } }, '$tenant', true],
+  ])('forwards %s when hydrating bound predicates', async (_name, queryOptions, placeholder, expand) => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    const policyInclude = {
+      association: 'notes',
+      required: true,
+      where: Sequelize.literal(`"notes"."tenantId" = ${placeholder}`),
+      selectionOnly: !expand,
+    };
+
+    const rows = await sources.repository.find({
+      ...queryOptions,
+      where: Sequelize.literal(`"sources"."name" <> ${placeholder}`),
+      include: [policyInclude],
+      ...(expand ? { appends: ['notes'] } : {}),
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    if (expand) expect(rows[0].get('notes').map((note) => note.tenantId)).toEqual(['A']);
+  });
+
+  it.each([
+    ['column', Sequelize.where(Sequelize.col('target.tenantId'), Op.eq, 'A')],
+    ['literal', Sequelize.literal(`"target"."tenantId" = 'A'`)],
+  ])('rebinds %s target-alias predicates for standalone association reloads', async (_kind, where) => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          where,
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows.every((row) => row.get('target').tenantId === 'A')).toBe(true);
+  });
+
+  it.each(['target', 'targets', 'notes'])(
+    'preserves positional replacement values when reloading a later %s predicate',
+    async (association) => {
+      const { sources, visibilityNotes } = await setup();
+      await visibilityNotes.model.bulkCreate([
+        { id: 1, sourceId: 1, tenantId: 'A' },
+        { id: 2, sourceId: 1, tenantId: 'B' },
+        { id: 3, sourceId: 3, tenantId: 'A' },
+      ]);
+      const earlier = association === 'target' ? 'targets' : 'target';
+      const rows = await sources.repository.find({
+        include: [
+          { association: earlier, required: true, where: Sequelize.literal(`"${earlier}"."id" > ?`) },
+          { association, required: true, where: Sequelize.literal(`"${association}"."tenantId" = ?`) },
+        ],
+        where: Sequelize.literal('"sources"."name" <> ?'),
+        replacements: [0, 'A', 'absent'],
+        appends: [association],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1, 3]);
+      const targets = association === 'target' ? [rows[0].get(association)] : rows[0].get(association);
+      expect(targets.map((target) => target.id)).toEqual(association === 'targets' ? [1, 3] : [1]);
+    },
+  );
+
+  it('preserves positional replacement values when replaying a pivot predicate', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        {
+          association: 'targets',
+          required: true,
+          through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
+        },
+      ],
+      replacements: [0, 3],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([3]);
+  });
+
+  it('resolves pivot and target replacements in SQL order without changing reusable input', async () => {
+    const { sources } = await setup();
+    const targetWhere = '"targets"."tenantId" = ? /* ? */ AND \'?\' = \'?\'';
+    const pivotWhere = '"targets->links"."targetId" = ?+0';
+    const options = {
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        {
+          association: 'targets',
+          required: true,
+          where: Sequelize.literal(targetWhere),
+          through: { where: Sequelize.literal(pivotWhere) },
+        },
+      ],
+      where: Sequelize.literal('"sources"."name" <> ? -- ?\n'),
+      replacements: [0, 3, 'A', 'absent'],
+      appends: ['targets'],
+      sort: ['id'],
+    };
+
+    for (let read = 0; read < 2; read++) {
+      const rows = await sources.repository.find(options);
+      expect(rows.map((row) => row.id)).toEqual([1, 3]);
+      expect(rows[0].get('targets').map((target) => target.id)).toEqual([3]);
+    }
+    expect(options.include[1].where.val).toBe(targetWhere);
+    expect(options.include[1].through.where.val).toBe(pivotWhere);
+    expect(options.replacements).toEqual([0, 3, 'A', 'absent']);
+  });
+
+  it('resolves positional replacements after finder hooks reorder policy joins', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'reorder-policy-joins', (options) => {
+      expect(options.replacements).toEqual(['A', 0]);
+      if (Array.isArray(options.include)) options.include.reverse();
+    });
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        { association: 'targets', required: true, where: Sequelize.literal('"targets"."tenantId" = ?') },
+      ],
+      replacements: ['A', 0],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
+  });
+
+  it('preserves hook-added positional values when reloading later associations', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+    ]);
+    await visibilityLabels.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+    ]);
+    sources.model.addHook('beforeFindAfterOptions', 'add-positional-association-policies', (options) => {
+      const includes = Array.isArray(options.include) ? options.include : [];
+      for (const associationName of ['notes', 'labels'] as const) {
+        const include = includes.find((candidate) => {
+          if (!candidate || typeof candidate !== 'object' || !('association' in candidate)) return false;
+          const association = (candidate as IncludeOptions).association;
+          return typeof association === 'string' ? association === associationName : association.as === associationName;
+        }) as IncludeOptions | undefined;
+        if (include) include.where = Sequelize.literal(`"${associationName}"."tenantId" = ?`);
+      }
+    });
+
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'notes', required: true, where: { tenantId: 'A' } },
+        { association: 'labels', required: true, where: { tenantId: 'B' } },
+      ],
+      replacements: ['A', 'B'],
+      appends: ['notes', 'labels'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('notes').map((note) => note.tenantId)).toEqual(['A']);
+    expect(rows[0].get('labels').map((label) => label.tenantId)).toEqual(['B']);
+  });
+
+  it('resolves a positional pivot predicate first encountered in an optional expansion', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
+      include: [
+        {
+          association: 'targets',
+          required: false,
+          through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
+        },
+      ],
+      replacements: [0, 3],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2, 3]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[3], [], [3]]);
+  });
+
+  it.each([false, true])(
+    'binds raw positional predicates added by finder hooks with planned parameters: %s',
+    async (mixed) => {
+      const { sources } = await setup();
+      sources.model.addHook('beforeFindAfterOptions', 'positional-root-policy', (options) => {
+        options.where = { [Op.and]: [options.where || {}, Sequelize.literal('"sources"."id" > ?')] };
+      });
+      const rows = await sources.repository.find({
+        include: [
+          {
+            association: 'targets',
+            required: true,
+            where: mixed ? Sequelize.literal('"targets"."tenantId" = ?') : { tenantId: 'A' },
+          },
+        ],
+        replacements: mixed ? ['A', 1] : [1],
+        appends: ['targets'],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([3]);
+      expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
+    },
+  );
+
+  it('binds a hook placeholder before the planned root predicate in generated SQL', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'positional-association-policy', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      if (targetInclude) (targetInclude as IncludeOptions).where = Sequelize.literal('"target"."id" > ?');
+    });
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
+      include: [{ association: 'target', required: true }],
+      replacements: [0, 2],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+  });
+
+  it('keeps relation membership mandatory when a policy uses the pivot alias', async () => {
+    const { sources, targets } = await setup();
+    const optionalPolicy = new HasOne(targets.model, db.getModel('owners'), {
+      as: '_pivot_',
+      foreignKey: 'id',
+      sourceKey: 'ownerId',
+    });
+    const repository = sources.repository.relation<BelongsToManyRepository>('targets').of(2);
+    const options = {
+      include: [{ association: optionalPolicy, required: false, attributes: [] }],
+      sort: ['id'],
+    };
+    const [rows, count] = await repository.findAndCount(options);
+
+    expect(count).toBe(1);
+    expect(rows.map((row) => row.id)).toEqual([2]);
+    expect(rows[0].get('links')).toMatchObject({ sourceId: 2, targetId: 2 });
+  });
+
+  it('preserves association grouping used by HAVING during eligibility revalidation', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+      { id: 3, tenantId: 'A', sourceId: 3 },
+    ]);
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      sort: ['notes.id', 'id'],
+      having: Sequelize.where(Sequelize.col('notes.id'), Op.eq, 2),
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+    expect(rows[0].get('notes')).toBeUndefined();
+  });
+
+  it('does not forward root-only bind parameters to unrelated association queries', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."name" = $name'),
+      bind: { name: 'one' },
+      appends: ['target'],
+      include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+  });
+
+  it('scopes named bind parameters to the expanded association predicate', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."name" = $name'),
+      bind: { name: 'one', tenant: 'A' },
+      appends: ['target'],
+      include: [{ association: 'target', required: true, where: Sequelize.literal('"target"."tenantId" = $tenant') }],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').tenantId).toBe('A');
+  });
+
+  it('preserves SQL string values when a target predicate names the association alias', async () => {
+    const { sources, targets } = await setup();
+    await targets.model.update({ tenantId: 'target.A' }, { where: { id: 1 } });
+
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['target'],
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal(`"target"."tenantId" = 'target.A'`) },
+      ],
+    });
+
+    expect(row.get('target').tenantId).toBe('target.A');
+  });
+
+  it('keeps nested eligibility joins with an alias-qualified target predicate', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          where: Sequelize.where(Sequelize.col('target.tenantId'), Op.eq, 'A'),
+          include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+        },
+      ],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(rows[0].get('target').id).toBe(3);
+  });
+
+  it('rebinds a nested target-only predicate under its full association alias', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['target.owner'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          include: [
+            {
+              association: 'owner',
+              required: true,
+              where: Sequelize.literal(`"target->owner"."tenantId" = 'A'`),
+            },
+          ],
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([2, 3]);
+    expect(rows.map((row) => row.get('target').get('owner').tenantId)).toEqual(['A', 'A']);
+  });
+
+  it('transfers nested hook policies after selection joins receive qualified aliases', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'replace-nested-owner-tenant', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      const ownerInclude = (targetInclude as IncludeOptions | undefined)?.include?.find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'owner' : association.as === 'owner';
+      }) as IncludeOptions | undefined;
+      if (ownerInclude) ownerInclude.where = { tenantId: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target.owner'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').get('owner').tenantId).toBe('B');
+  });
+
+  it('passes effective hydration options to afterFind hooks', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+      { tenantId: 'A', sourceId: 3 },
+    ]);
+    const receivedOptions: any[] = [];
+    sources.model.addHook('afterFind', 'capture-hydration-options', (_rows, options) => {
+      receivedOptions.push(options);
+    });
+
+    await sources.repository.find({
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      limit: 2,
+      offset: 1,
+      sort: ['id'],
+    });
+
+    const hydrationOptions = receivedOptions.find((options) => options.include?.length === 0);
+    expect(hydrationOptions).toBeDefined();
+    expect(hydrationOptions.hooks).toBe(false);
+    expect(hydrationOptions.where).toBeDefined();
+  });
+
+  it('removes page limits from the root eligibility query used during hydration', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    const originalQuery = db.sequelize.query.bind(db.sequelize);
+    const statements: string[] = [];
+    const query = vi.spyOn(db.sequelize, 'query').mockImplementation((sql: any, options: any) => {
+      if (typeof sql === 'string') statements.push(sql);
+      return originalQuery(sql, options);
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        limit: 1,
+        offset: 1,
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([2]);
+      const hydrationStatement = statements.find((sql) => /\bIN\s*\(\s*\(?SELECT/i.test(sql));
+      expect(hydrationStatement).toBeDefined();
+      expect(hydrationStatement).not.toMatch(/\bLIMIT\b|\bOFFSET\b/i);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it('keeps to-many ordering with an alias-qualified target predicate', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+      { id: 3, tenantId: 'A', sourceId: 1 },
+    ]);
+    const rows = await sources.repository.find({
+      appends: ['notes'],
+      include: [
+        {
+          association: 'notes',
+          required: true,
+          where: Sequelize.where(Sequelize.col('notes.tenantId'), Op.eq, 'A'),
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('notes').map((note) => note.id)).toEqual([1, 3]);
+  });
+
+  it.each(['target', 'targets'])(
+    'intersects a user %s filter with trusted visibility in list and count',
+    async (association) => {
+      const { sources } = await setup();
+      const options = {
+        filter: { [association]: { tenantId: 'B' } },
+        include: [{ association, required: true, where: { tenantId: 'A' } }],
+        appends: [association],
+      };
+      expect(await sources.repository.count(options)).toBe(0);
+      expect(await sources.repository.find(options)).toEqual([]);
+    },
+  );
+
+  it('keeps per-query many-to-many link visibility in the second query', async () => {
+    const { sources } = await setup();
+    const association = sources.model.associations.targets as BelongsToMany;
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['targets'],
+      include: [{ association: 'targets', required: false, through: { where: { [association.otherKey]: 3 } } }],
+    });
+    expect(row.get('targets').map((target) => target.id)).toEqual([3]);
+  });
+
+  it.each([false, true])('keeps sort-only nested joins alongside policy includes: %s', async (nested) => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      appends: ['targets'],
+      sort: ['targets.owner.tenantId'],
+      include: [
+        {
+          association: sources.model.associations.targets,
+          required: false,
+          where: { tenantId: 'A' },
+          ...(nested ? { include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }] } : {}),
+        },
+      ],
+    });
+
+    expect(rows.map((row) => row.id).sort()).toEqual([1, 2, 3]);
+    expect(
+      rows
+        .find((row) => row.id === 1)
+        .get('targets')
+        .map((target) => target.id),
+    ).toEqual([1, 3]);
+    expect(rows.find((row) => row.id === 2).get('targets')).toEqual([]);
+  });
+
+  it('uses filter-derived predicates for root eligibility without narrowing the explicit expansion', async () => {
+    const posts = db.collection({
+      name: 'filterPosts',
+      fields: [
+        { type: 'string', name: 'title' },
+        { type: 'hasMany', name: 'comments', target: 'filterComments', foreignKey: 'postId' },
+      ],
+    });
+    const comments = db.collection({
+      name: 'filterComments',
+      fields: [
+        { type: 'string', name: 'content' },
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'post', target: 'filterPosts', foreignKey: 'postId' },
+      ],
+    });
+    await db.sync();
+    await posts.repository.create({
+      values: [
+        {
+          title: 'visible',
+          comments: [
+            { content: 'matched', tenantId: 'A' },
+            { content: 'other', tenantId: 'A' },
+            { content: 'matched', tenantId: 'B' },
+          ],
+        },
+        { title: 'hidden', comments: [{ content: 'matched', tenantId: 'B' }] },
+      ],
+    });
+    const commentsAssociation = posts.model.associations.comments;
+
+    const rows = await posts.repository.find({
+      appends: ['comments'],
+      sort: ['id'],
+      include: [
+        { association: 'comments', fromFilter: true, where: { content: 'matched' } },
+        { association: commentsAssociation, required: true, where: { tenantId: 'A' } },
+      ] as any,
+    });
+
+    expect(rows.map((row) => row.get('title'))).toEqual(['visible']);
+    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched', 'other']);
+    expect(rows[0].get('comments').every((comment) => comment.get('tenantId') === 'A')).toBe(true);
+  });
+
+  it.each(['target', 'targets'])(
+    'keeps mapped primary keys and nested %s filters across query phases',
+    async (association) => {
+      const { sources } = await setup(true);
+      const [rows, count] = await sources.repository.findAndCount({
+        include: [
+          {
+            association,
+            required: false,
+            where: { tenantId: 'A' },
+            include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }],
+          },
+        ],
+        appends: [association, `${association}.owner`],
+        sort: ['id'],
+        limit: 1,
+      } as any);
+      expect(count).toBe(3);
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      const targets = association === 'target' ? [rows[0].get(association)] : rows[0].get(association);
+      expect(targets.map((row) => row.id)).toEqual(association === 'target' ? [1] : [1, 3]);
+      expect(targets[0].get('owner')).toBeNull();
+    },
+  );
+
+  it.each(['target', 'targets'] as const)('keeps the registered %s target scope in the second query', async (name) => {
+    const { sources } = await setup();
+    const association =
+      name === 'target'
+        ? (sources.model.associations.target as BelongsTo)
+        : (sources.model.associations.targets as BelongsToMany);
+    Object.assign(association, { scope: { tenantId: 'A' } });
+    const row = await sources.repository.findOne({ filterByTk: 2, appends: [name] });
+    expect(row.get(name)).toEqual(name === 'target' ? null : []);
+  });
+
+  it.each(['target', 'targets'] as const)(
+    'rejects parent-correlated predicates when reloading %s',
+    async (association) => {
+      const { sources } = await setup();
+
+      await expect(
+        sources.repository.findOne({
+          filterByTk: 1,
+          appends: [association],
+          include: [
+            {
+              association,
+              required: false,
+              where: { tenantId: Sequelize.col('sources.name') },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/correlated.*parent alias/i);
+    },
+  );
+
+  it('does not classify a case-only Col alias difference as a parent reference', async () => {
+    const { sources, targets } = await setup();
+    const target = await targets.model.findByPk(1);
+    const reload = vi.spyOn(targets.model, 'findAll').mockResolvedValue([target]);
+
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['target'],
+      include: [
+        {
+          association: 'target',
+          required: false,
+          where: { tenantId: Sequelize.col('SOURCES.name') },
+        },
+      ],
+    });
+
+    expect(row.get('target').id).toBe(1);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('resolves model-and-alias includes to the same association used for hydration', async () => {
+    const { sources, targets } = await setup();
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: ['target'],
+      include: [
+        {
+          model: targets.model,
+          as: 'target',
+          required: false,
+          where: { tenantId: 'A' },
+        },
+      ],
+    });
+
+    expect(row.get('target').id).toBe(1);
+    expect(await sources.repository.count()).toBe(3);
+  });
+
+  it('retains case-insensitive parent alias detection for unquoted literal predicates', async () => {
+    const { sources } = await setup();
+
+    await expect(
+      sources.repository.findOne({
+        filterByTk: 1,
+        appends: ['target'],
+        include: [
+          {
+            association: 'target',
+            required: false,
+            where: Sequelize.literal('SOURCES.name = target.tenantId'),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/correlated.*parent alias/i);
+  });
+
+  it('does not mistake the root physical table name for the BelongsTo target alias', async () => {
+    await setup();
+    const renamedSources = db.collection({
+      name: 'renamedSources',
+      tableName: 'root_rows',
+      fields: [{ type: 'belongsTo', name: 'root_rows', target: 'targets' }],
+    });
+    await db.sync();
+    const foreignKey = renamedSources.model.associations.root_rows.foreignKey;
+    await renamedSources.repository.create({
+      values: [
+        { id: 1, [foreignKey]: 1 },
+        { id: 2, [foreignKey]: 2 },
+      ],
+    });
+
+    const rows = await renamedSources.repository.find({
+      appends: ['root_rows'],
+      include: [
+        {
+          association: 'root_rows',
+          required: true,
+          where: Sequelize.literal('"root_rows"."tenantId" = \'A\''),
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('root_rows').tenantId).toBe('A');
+  });
+
+  it.each(['target', 'targets'] as const)('keeps required nested predicates when reloading %s', async (association) => {
+    const { sources } = await setup();
+    const row = await sources.repository.findOne({
+      filterByTk: 1,
+      appends: [association, `${association}.owner`],
+      include: [
+        {
+          association,
+          required: false,
+          include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+        },
+      ],
+    });
+    if (association === 'target') expect(row.get(association)).toBeNull();
+    else expect(row.get(association).map((target) => target.id)).toEqual([2, 3]);
+  });
+
+  it.each([1, 'safe-key', '1) OR 1=1 --'])(
+    'filters recursive ancestors and treats key %s as data',
+    async (middleKey) => {
+      const stringKey = typeof middleKey === 'string';
+      const categories = db.collection({
+        name: 'categories',
+        autoGenId: !stringKey,
+        fields: [
+          ...(stringKey ? [{ name: 'id', type: 'string', primaryKey: true }] : []),
+          { type: 'string', name: 'tenantId' },
+          { type: 'belongsTo', name: 'parent', target: 'categories', foreignKey: 'parentId' },
+        ],
+      });
+      await db.sync();
+      const hidden = stringKey ? 'hidden' : 2;
+      const leaf = stringKey ? 'leaf' : 3;
+      await categories.model.create({ id: hidden, tenantId: 'B' });
+      await categories.model.create({ id: middleKey, tenantId: 'A', parentId: hidden });
+      await categories.model.create({ id: leaf, tenantId: 'A', parentId: middleKey });
+      const row = await categories.repository.findOne({
+        filterByTk: leaf,
+        appends: ['parent(recursively=true)'],
+        include: [
+          { association: 'parent', required: false, where: { tenantId: 'A' }, options: { recursively: true } },
+        ] as any,
+      });
+      expect(row.parent.id).toBe(middleKey);
+      expect(row.parent.parent ?? null).toBeNull();
+      expect(await categories.repository.count()).toBe(3);
+    },
+  );
+
+  it('terminates cyclic recursive associations without publishing a cyclic result', async () => {
+    const categories = db.collection({
+      name: 'categories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'categories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    await categories.model.create({ id: 1 });
+    await categories.model.create({ id: 2, parentId: 1 });
+    await categories.model.update({ parentId: 2 }, { where: { id: 1 } });
+    const rows = await categories.repository.find({ appends: ['parent(recursively=true)'], sort: ['id'] });
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(() => JSON.stringify(rows)).not.toThrow();
+  });
+});

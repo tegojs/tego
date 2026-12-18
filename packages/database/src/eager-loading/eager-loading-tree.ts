@@ -1,17 +1,58 @@
 import lodash from 'lodash';
-import { Association, HasOne, HasOneOptions, Includeable, Model, ModelStatic, Op, Transaction } from 'sequelize';
+import {
+  Association,
+  FindOptions,
+  HasOne,
+  HasOneOptions,
+  Includeable,
+  IncludeOptions,
+  IncludeThroughOptions,
+  literal,
+  Model,
+  ModelStatic,
+  Op,
+  Transaction,
+  Utils,
+  WhereOptions,
+} from 'sequelize';
 
 import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
 import { OptionsParser } from '../options-parser';
-import { AdjacencyListRepository } from '../repositories/tree-repository/adjacency-list-repository';
 import SortParser from '../sort-parser';
+import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
+import {
+  CapturedRootEligibilityQuery,
+  ROOT_ELIGIBILITY_QUERY_CAPTURE,
+  RootEligibilityQueryCapture,
+} from './root-eligibility-query';
 
 type IncludeType = {
-  association: string;
+  association: Association | string;
   include?: IncludeType[];
+  filterWhere?: WhereOptions;
+  fromFilter?: boolean;
+  selectionOnly?: boolean;
   [key: string]: any;
 };
+
+const ORIGINAL_ASSOCIATION_NAME = Symbol('originalAssociationName');
+
+function includeAssociationName(include: IncludeType): string | undefined {
+  return typeof include.association === 'string'
+    ? include.association
+    : (include.association as Association & { [ORIGINAL_ASSOCIATION_NAME]?: string })?.[ORIGINAL_ASSOCIATION_NAME] ||
+        include.association?.as;
+}
+
+function eligibilityIncludes(includes: IncludeType[] = []): IncludeType[] {
+  return includes.map((include) => ({
+    ...include,
+    attributes: [],
+    ...(include.include ? { include: eligibilityIncludes(include.include) } : {}),
+    ...(include.through ? { through: { ...include.through, attributes: [] } } : {}),
+  }));
+}
 
 // 合并函数
 function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] {
@@ -21,18 +62,13 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
   // 对左边的项进行遍历
   left.forEach((baseItem) => {
     // 查找右边中与 baseItem.association 相匹配的项
-    const updateItem = right.find((updateItem) => updateItem.association === baseItem.association);
+    const baseAssociation = includeAssociationName(baseItem);
+    const updateItem = right.find((updateItem) => includeAssociationName(updateItem) === baseAssociation);
 
     // 如果找到匹配的项，进行合并
     if (updateItem) {
       // 合并 include，递归合并嵌套的 include
-      const mergedInclude =
-        baseItem.include?.map((baseInclude) => {
-          const updateInclude = updateItem.include
-            ? updateItem.include.find((item) => item.association === baseInclude.association)
-            : null;
-          return updateInclude ? mergeInclude([baseInclude], [updateInclude])[0] : baseInclude;
-        }) || [];
+      const mergedInclude = mergeInclude(baseItem.include || [], updateItem.include || []);
 
       // 合并后的项
       merged.push({
@@ -49,7 +85,8 @@ function mergeInclude(left: IncludeType[], right: IncludeType[]): IncludeType[] 
   // 对右边的项进行遍历，检查是否有 left 中没有的项
   right.forEach((updateItem) => {
     // 如果左边没有找到对应的项，则将其直接加入结果
-    if (!left.find((baseItem) => baseItem.association === updateItem.association)) {
+    const updateAssociation = includeAssociationName(updateItem);
+    if (!left.find((baseItem) => includeAssociationName(baseItem) === updateAssociation)) {
       merged.push(updateItem);
     }
   });
@@ -66,9 +103,305 @@ interface EagerLoadingNode {
   parent?: EagerLoadingNode;
   instances?: Array<Model>;
   order?: any;
-  where?: any;
+  where?: WhereOptions;
+  through?: IncludeThroughOptions;
+  filterIncludes?: IncludeOptions[];
   inspectInheritAttribute?: boolean;
   includeOptions?: any;
+  isPivotFilter?: boolean;
+}
+
+function requiredIncludes(includes: Includeable[] = []): IncludeOptions[] {
+  return lodash
+    .castArray(includes)
+    .filter((include): include is IncludeOptions => {
+      if (!include || typeof include !== 'object') {
+        return false;
+      }
+
+      const includeOptions = include as IncludeOptions;
+      return includeOptions.required === true || (includeOptions.required !== false && Boolean(includeOptions.where));
+    })
+    .map((include) => ({ ...include, attributes: [], include: requiredIncludes(include.include) }));
+}
+
+function findParentAliasReference(
+  value: unknown,
+  aliases: string[],
+  visited = new WeakSet<object>(),
+): string | undefined {
+  if (!value || typeof value !== 'object' || visited.has(value)) {
+    return undefined;
+  }
+
+  visited.add(value);
+
+  const expression = value as { col?: string | string[]; val?: string };
+  if (value.constructor?.name === 'Col') {
+    return findAliasInQualifiedIdentifier(
+      Array.isArray(expression.col) ? expression.col.join('.') : expression.col,
+      aliases,
+      true,
+    );
+  }
+
+  if (value.constructor?.name === 'Literal') {
+    return findAliasInQualifiedIdentifier(expression.val, aliases, false, true);
+  }
+
+  const objectValue = value as Record<PropertyKey, unknown>;
+  for (const key of Reflect.ownKeys(value)) {
+    const nestedValue = objectValue[key];
+    if (key === Op.col && typeof nestedValue === 'string') {
+      const alias = findAliasInQualifiedIdentifier(nestedValue, aliases, true);
+      if (alias) {
+        return alias;
+      }
+    }
+
+    const alias = findParentAliasReference(nestedValue, aliases, visited);
+    if (alias) {
+      return alias;
+    }
+  }
+
+  return undefined;
+}
+
+function findAliasInQualifiedIdentifier(
+  value: string | undefined,
+  aliases: string[],
+  caseSensitive = false,
+  quotedLiteral = false,
+): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const rawParts = value.split('.');
+  const parts = rawParts.map((part) => part.replace(/["`[\]]/g, '').trim());
+  for (let index = 1; index < parts.length; index++) {
+    const prefix = parts.slice(0, index).join('.');
+    const isQuotedLiteralAlias = quotedLiteral && rawParts.slice(0, index).some((part) => /^["`[]/.test(part.trim()));
+    const alias = aliases.find((candidate) => {
+      const matchCaseSensitively = caseSensitive || isQuotedLiteralAlias;
+      return matchCaseSensitively ? candidate === prefix : candidate.toLowerCase() === prefix.toLowerCase();
+    });
+    if (alias) {
+      return alias;
+    }
+  }
+
+  return undefined;
+}
+
+function assertNoParentAliasPredicate(node: EagerLoadingNode, where: WhereOptions | undefined, rootAlias?: string) {
+  if (!node.parent || !where) {
+    return;
+  }
+
+  const parent = node.parent;
+  const aliases = [rootAlias];
+  const associationPath: string[] = [];
+  let current = parent;
+  while (current) {
+    if (current.association?.as) {
+      associationPath.unshift(current.association.as);
+      aliases.push(current.association.as);
+    }
+    // Sequelize qualifies joined rows with model or association aliases. Physical
+    // table names are not necessarily SQL aliases and can collide with a target alias.
+    aliases.push(current.model.name);
+    if (associationPath.length) {
+      aliases.push(associationPath.join('.'), associationPath.join('->'));
+    }
+    current = current.parent;
+  }
+  const alias = findParentAliasReference(
+    where,
+    aliases.filter((candidate): candidate is string => Boolean(candidate)),
+  );
+
+  if (alias) {
+    throw new Error(
+      `Association "${node.association.as}" has a predicate correlated to parent alias "${alias}" that cannot be evaluated during a separate reload`,
+    );
+  }
+}
+
+function predicateNeedsQueryAlias(value: unknown, visited = new WeakSet<object>()): boolean {
+  if (!value || typeof value !== 'object' || visited.has(value)) return false;
+  visited.add(value);
+  if (value.constructor?.name === 'Col' || value.constructor?.name === 'Literal') return true;
+
+  return Reflect.ownKeys(value).some(
+    (key) =>
+      key === Op.col ||
+      (typeof key === 'string' && key.startsWith('$') && key.endsWith('$') && key.includes('.')) ||
+      predicateNeedsQueryAlias((value as Record<PropertyKey, unknown>)[key], visited),
+  );
+}
+
+function associationBindReferences(node: EagerLoadingNode): Set<string> {
+  const references = new Set<string>();
+  const visited = new WeakSet<object>();
+  const visitPredicate = (value: unknown) => {
+    if (!value || typeof value !== 'object' || visited.has(value)) return;
+    visited.add(value);
+    if (value.constructor?.name === 'Literal') {
+      // Use the same bind token grammar as Sequelize's query formatter.
+      const sql = (value as { val: string }).val;
+      for (const match of sql.matchAll(/\B\$(\$|\w+)/g)) {
+        if (match[1] !== '$') references.add(match[1]);
+      }
+      return;
+    }
+    for (const key of Reflect.ownKeys(value)) visitPredicate((value as Record<PropertyKey, unknown>)[key]);
+  };
+  const visitIncludes = (includes: IncludeOptions[] = []) => {
+    for (const include of includes) {
+      visitPredicate(include.where);
+      visitPredicate(include.through?.where);
+      visitIncludes(lodash.castArray(include.include || []) as IncludeOptions[]);
+    }
+  };
+  visitPredicate(node.where);
+  visitPredicate(node.through?.where);
+  visitIncludes(node.filterIncludes);
+  return references;
+}
+
+function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): WhereOptions | undefined {
+  assertNoParentAliasPredicate(node, node.where, rootAlias);
+  if (!node.where || node.association.as === node.model.name || !predicateNeedsQueryAlias(node.where)) {
+    return node.where;
+  }
+
+  // Keep trusted expressions intact and evaluate them under the policy join's alias.
+  // The outer reload retains its model alias for generated joins and ordering.
+  const model = node.model as any;
+  const queryAlias = associationAliasPath(node);
+  const primaryKey = model.primaryKeyAttribute;
+  if (!primaryKey) {
+    throw new Error(`Model ${model.name} does not have a primary key for association predicate evaluation`);
+  }
+  const options = {
+    model,
+    as: queryAlias,
+    tableAs: queryAlias,
+    attributes: [primaryKey],
+    where: lodash.cloneDeep(node.where),
+    include: eligibilityIncludes(node.filterIncludes as IncludeType[]),
+    includeIgnoreAttributes: false,
+    subQuery: false,
+  };
+  model._conformIncludes(options, model);
+  if (options.include) {
+    model._validateIncludedElements(options);
+  }
+  Utils.mapFinderOptions(options, model);
+  const sql = model.sequelize.dialect.queryGenerator
+    .selectQuery(model.getTableName(), model._paranoidClause(model, options), model)
+    .replace(/;\s*$/, '');
+
+  return { [primaryKey]: { [Op.in]: literal(`(${sql})`) } };
+}
+
+function associationAliasPath(node: EagerLoadingNode): string {
+  const path: string[] = [];
+  for (let current = node; current?.association; current = current.parent) {
+    path.unshift(current.association.as);
+  }
+  return path.join('->');
+}
+
+function associationPivotAlias(node: EagerLoadingNode): string {
+  const association = node.association as Association & { through: { model: ModelStatic<Model> } };
+  return `${associationAliasPath(node)}->${node.through?.as || association.through.model.name}`;
+}
+
+function reloadFilterIncludes(node: EagerLoadingNode): IncludeOptions[] {
+  return node.filterIncludes.map((include) => {
+    const association =
+      typeof include.association === 'string' ? node.model.associations[include.association] : include.association;
+    if (!association) return include;
+
+    // These joins only constrain selection. Preserve their original SQL aliases
+    // without changing the model's registered associations or response fields.
+    const queryAssociation = Object.create(association) as Association;
+    Object.defineProperty(queryAssociation, ORIGINAL_ASSOCIATION_NAME, { value: association.as });
+    queryAssociation.as = `${associationAliasPath(node)}->${association.as}`;
+    return { ...include, association: queryAssociation };
+  });
+}
+
+function applyIncludePolicies(
+  current: IncludeOptions[],
+  source: IncludeType[] = [],
+  baseline: IncludeType[] = [],
+): IncludeOptions[] {
+  return current.map((include) => {
+    const updated = source.find(
+      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
+    );
+    if (!updated) return include;
+    const original = baseline.find(
+      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
+    );
+    const whereChanged = !lodash.isEqual(updated.where, original?.where);
+    const throughWhereChanged = !lodash.isEqual(updated.through?.where, original?.through?.where);
+
+    return {
+      ...include,
+      ...(whereChanged ? { where: updated.where } : {}),
+      ...(throughWhereChanged
+        ? {
+            through: {
+              ...include.through,
+              where: updated.through.where,
+              as: updated.through.as ?? include.through?.as,
+            },
+          }
+        : {}),
+      ...(include.include
+        ? {
+            include: applyIncludePolicies(
+              lodash.castArray(include.include) as IncludeOptions[],
+              updated.include || [],
+              original?.include || [],
+            ),
+          }
+        : {}),
+    };
+  });
+}
+
+function applyRootQueryIncludes(
+  node: EagerLoadingNode,
+  includes: Includeable[],
+  baselineIncludes: IncludeType[],
+): void {
+  const queryIncludes = lodash.castArray(includes) as IncludeType[];
+  for (const child of node.children) {
+    const include = queryIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+    if (!include) continue;
+    const baseline = baselineIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+
+    if (!lodash.isEqual(include.where, baseline?.where)) {
+      const scope = (child.association as any).scope;
+      child.where = scope ? { [Op.and]: [include.where || {}, scope] } : include.where;
+    }
+    if (!lodash.isEqual(include.through?.where, baseline?.through?.where) && (include.through || child.through)) {
+      child.through = {
+        ...child.through,
+        ...(include.through
+          ? { as: include.through.as ?? child.through?.as, where: include.through.where }
+          : { where: undefined }),
+      };
+    }
+    child.filterIncludes = applyIncludePolicies(child.filterIncludes, include.include || [], baseline?.include || []);
+    applyRootQueryIncludes(child, lodash.castArray(include.include || []), baseline?.include || []);
+  }
 }
 
 const pushAttribute = (node, attribute) => {
@@ -102,6 +435,7 @@ export class EagerLoadingTree {
   public root: EagerLoadingNode;
   db: Database;
   private rootQueryOptions: any = {};
+  private rootEligibilityQuery?: CapturedRootEligibilityQuery;
 
   constructor(root: EagerLoadingNode) {
     this.root = root;
@@ -115,7 +449,21 @@ export class EagerLoadingTree {
     includeOption: Includeable | Includeable[];
     db: Database;
   }): EagerLoadingTree {
-    const { model, rootAttributes, includeOption, db, rootQueryOptions } = options;
+    const { model, db } = options;
+    const positionalReplacements = Array.isArray(options.rootQueryOptions?.replacements)
+      ? new PositionalReplacements(model.sequelize.dialect)
+      : undefined;
+    const rootQueryOptions = positionalReplacements
+      ? positionalReplacements.normalize({
+          ...options.rootQueryOptions,
+          attributes: options.rootAttributes,
+          order: options.rootOrder,
+          include: options.includeOption,
+        })
+      : options.rootQueryOptions;
+    const rootAttributes = positionalReplacements ? rootQueryOptions.attributes : options.rootAttributes;
+    const includeOption = positionalReplacements ? rootQueryOptions.include : options.includeOption;
+    if (positionalReplacements) rootQueryOptions[POSITIONAL_REPLACEMENTS] = positionalReplacements;
 
     const buildNode = (node) => {
       Object.setPrototypeOf(node, EagerLoadingNodeProto);
@@ -128,7 +476,7 @@ export class EagerLoadingTree {
       association: null,
       rawAttributes: lodash.cloneDeep(rootAttributes),
       attributes: lodash.cloneDeep(rootAttributes),
-      order: options.rootOrder,
+      order: positionalReplacements ? rootQueryOptions.order : options.rootOrder,
       children: [],
     });
 
@@ -142,7 +490,7 @@ export class EagerLoadingTree {
 
       for (const include of includeOptions) {
         // skip fromFilter include option
-        if (include.fromFilter) {
+        if (include.fromFilter || include.selectionOnly) {
           continue;
         }
 
@@ -164,10 +512,14 @@ export class EagerLoadingTree {
           rawAttributes: lodash.cloneDeep(include.attributes),
           attributes: lodash.cloneDeep(include.attributes),
           parent: eagerLoadingTreeParent,
-          where: include.where,
+          where: association.scope ? { [Op.and]: [include.where || {}, association.scope] } : include.where,
+          through: include.through,
+          filterIncludes: requiredIncludes(include.include),
           children: [],
           includeOption: include.options || {},
+          isPivotFilter: include.isPivotFilter === true,
         });
+        child.filterIncludes = reloadFilterIncludes(child);
 
         if (associationType === 'HasOne' || associationType === 'HasMany') {
           const { sourceKey, foreignKey } = association;
@@ -223,12 +575,16 @@ export class EagerLoadingTree {
 
       if (!node.parent) {
         // load root instances
-        const rootInclude = this.rootQueryOptions?.include || node.includeOption;
+        const rootInclude = OptionsParser.toRootQueryIncludes(
+          lodash.castArray(this.rootQueryOptions?.include || node.includeOption || []),
+        ) as IncludeType[];
 
         const includeForFilter = rootInclude.filter((include) => {
+          const associationName = includeAssociationName(include);
           return (
-            Object.keys(include.where || {}).length > 0 ||
-            JSON.stringify(this.rootQueryOptions?.filter)?.includes(include.association)
+            include.required === true ||
+            Reflect.ownKeys(include.where || {}).length > 0 ||
+            Boolean(associationName && JSON.stringify(this.rootQueryOptions?.filter)?.includes(associationName))
           );
         });
 
@@ -243,7 +599,8 @@ export class EagerLoadingTree {
 
         const isBelongsToAssociationOnly = (includes, model) => {
           for (const include of includes) {
-            const association = model.associations[include.association];
+            const association =
+              typeof include.association === 'string' ? model.associations[include.association] : include.association;
             if (!association) {
               return false;
             }
@@ -266,14 +623,21 @@ export class EagerLoadingTree {
         const belongsToAssociationsOnly = isBelongsToAssociationOnly(includeForAll, node.model);
 
         if (belongsToAssociationsOnly) {
+          const eligibilityQueryCapture = new RootEligibilityQueryCapture();
           instances = await node.model.findAll({
             ...this.rootQueryOptions,
+            [ROOT_ELIGIBILITY_QUERY_CAPTURE]: eligibilityQueryCapture,
             attributes: node.attributes,
             distinct: true,
             include: includeForAll,
             transaction,
           });
+          if (eligibilityQueryCapture.query?.include) {
+            this.rootEligibilityQuery = eligibilityQueryCapture.query;
+            applyRootQueryIncludes(node, eligibilityQueryCapture.query.include, includeForAll);
+          }
         } else {
+          const primaryKey = node.model.primaryKeyAttribute;
           const primaryKeyField = node.model.primaryKeyField || node.model.primaryKeyAttribute;
 
           if (!primaryKeyField) {
@@ -281,34 +645,64 @@ export class EagerLoadingTree {
           }
 
           const group = [`${node.model.name}.${primaryKeyField}`].concat(groupForSort);
+          const eligibilityQueryCapture = new RootEligibilityQueryCapture();
           // find all ids
           const ids = (
             await node.model.findAll({
               ...this.rootQueryOptions,
+              [ROOT_ELIGIBILITY_QUERY_CAPTURE]: eligibilityQueryCapture,
               includeIgnoreAttributes: false,
-              attributes: [primaryKeyField],
+              attributes: [primaryKey],
               group,
               transaction,
               include: includeForAll,
             } as any)
           ).map((row) => {
-            return { row, pk: row[primaryKeyField] };
+            return { row, pk: row.get(primaryKey) };
           });
 
-          const findOptions = {
-            where: { [primaryKeyField]: ids.map((i) => i.pk) },
+          const eligibilityQuery = eligibilityQueryCapture.query;
+          if (!eligibilityQuery) {
+            throw new Error('Root eligibility query was not captured after finder hooks');
+          }
+          this.rootEligibilityQuery = eligibilityQuery;
+          if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
+
+          const findOptions: any = {
+            where: {
+              [Op.and]: [
+                { [primaryKey]: ids.map((i) => i.pk) },
+                { [primaryKey]: { [Op.in]: literal(`(${eligibilityQuery.sql})`) } },
+              ],
+            },
             attributes: node.attributes,
+            ...(eligibilityQuery.replacements === undefined ? {} : { replacements: eligibilityQuery.replacements }),
+            ...(eligibilityQuery.bind === undefined ? {} : { bind: eligibilityQuery.bind }),
+            // Eligibility hooks already ran against the captured query. Running finder
+            // hooks again on an include-free hydration query would apply a different plan.
+            hooks: false,
           };
 
-          if (node.order) {
-            findOptions['order'] = node.order;
-          }
-
-          instances = await node.model.findAll({
+          const hydrationOptions = {
             ...findOptions,
+            ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
             transaction,
-            include: includeForSort,
-          });
+            include: [],
+          };
+          instances = await node.model.findAll(hydrationOptions);
+          if (this.rootQueryOptions?.hooks !== false) {
+            await node.model.runHooks('afterFind', instances, hydrationOptions);
+          }
+          // ID selection already applied root and association ordering before paging.
+          // Reuse that order without adding sort joins to the hydration result.
+          const positions = new Map<string, number>();
+          for (const { pk } of ids) {
+            if (!positions.has(String(pk))) positions.set(String(pk), positions.size);
+          }
+          instances.sort(
+            (left, right) =>
+              positions.get(String(left.get(primaryKey)))! - positions.get(String(right.get(primaryKey)))!,
+          );
         }
 
         // clear filter association value
@@ -322,6 +716,21 @@ export class EagerLoadingTree {
       } else if (ids.length > 0) {
         const association = node.association;
         const associationType = association.associationType;
+        const hasCapturedQuery = Boolean(this.rootEligibilityQuery);
+        const sourceReplacements = hasCapturedQuery
+          ? this.rootEligibilityQuery.sourceReplacements
+          : this.rootQueryOptions?.replacements;
+        const sourceBind = hasCapturedQuery ? this.rootEligibilityQuery.bind : this.rootQueryOptions?.bind;
+        const queryParameters: Pick<FindOptions, 'replacements' | 'bind'> & {
+          [POSITIONAL_REPLACEMENTS]?: PositionalReplacements;
+        } = { [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS] };
+        if (sourceReplacements !== undefined) queryParameters.replacements = sourceReplacements;
+        if (sourceBind !== undefined) {
+          const references = associationBindReferences(node);
+          if (references.size) {
+            queryParameters.bind = Array.isArray(sourceBind) ? sourceBind : lodash.pick(sourceBind, [...references]);
+          }
+        }
 
         let params: any = {};
 
@@ -340,17 +749,20 @@ export class EagerLoadingTree {
         if (associationType === 'HasOne' || associationType === 'HasMany') {
           const foreignKey = association.foreignKey;
           const foreignKeyValues = node.parent.instances.map((instance) => instance.get(association.sourceKey));
+          const associationWhere = associationReloadWhere(node, this.rootQueryOptions?.as);
 
           let where: any = { [foreignKey]: foreignKeyValues };
-          if (node.where) {
+          if (associationWhere) {
             where = {
-              [Op.and]: [where, node.where],
+              [Op.and]: [where, associationWhere],
             };
           }
 
           const findOptions = {
+            ...queryParameters,
             where,
             attributes: node.attributes,
+            include: node.filterIncludes,
             order: params.order || orderOption(association),
             transaction,
           };
@@ -359,66 +771,76 @@ export class EagerLoadingTree {
         }
 
         if (associationType === 'BelongsTo') {
+          const associationWhere = associationReloadWhere(node, this.rootQueryOptions?.as);
+
           const foreignKey = association.foreignKey;
           const parentInstancesForeignKeyValues = node.parent.instances.map((instance) => instance.get(foreignKey));
 
-          const collection = this.db.modelCollection.get(node.model);
+          let where: any = {
+            [association.targetKey]: parentInstancesForeignKeyValues,
+          };
+          if (associationWhere) {
+            where = {
+              [Op.and]: [where, associationWhere],
+            };
+          }
 
           instances = await node.model.findAll({
+            ...queryParameters,
             transaction,
-            where: {
-              [association.targetKey]: parentInstancesForeignKeyValues,
-            },
+            where,
             attributes: node.attributes,
+            include: node.filterIncludes,
           });
 
           // load parent instances recursively
           if (node.includeOption.recursively && instances.length > 0) {
             const targetKey = association.targetKey;
-            const sql = AdjacencyListRepository.queryParentSQL({
-              db: this.db,
-              collection,
-              foreignKey,
-              targetKey,
-              nodeIds: instances.map((instance) => instance.get(targetKey)),
-            });
-
-            const results = await this.db.sequelize.query(sql, {
-              type: 'SELECT',
-              transaction,
-            });
-
-            const parentInstances = await node.model.findAll({
-              transaction,
-              where: {
-                [association.targetKey]: results.map((result) => result[targetKey]),
-              },
-              attributes: node.attributes,
-            });
-
-            const setInstanceParent = (instance) => {
-              const parentInstance = parentInstances.find(
-                (parentInstance) => parentInstance.get(targetKey) === instance.get(foreignKey),
+            const parents = new Map(instances.map((instance) => [instance.get(targetKey), instance]));
+            const visited = new Set(parents.keys());
+            let pending = instances;
+            // Authorize each ancestor and let the ORM escape keys, including string primary keys.
+            while (pending.length) {
+              const keys = [...new Set(pending.map((instance) => instance.get(foreignKey)))].filter(
+                (key) => key != null && !visited.has(key),
               );
-              if (!parentInstance) {
-                return;
-              }
-
-              setInstanceParent(parentInstance);
-              instance[association.as] = instance.dataValues[association.as] = parentInstance;
-            };
-
+              if (!keys.length) break;
+              keys.forEach((key) => visited.add(key));
+              pending = await node.model.findAll({
+                ...queryParameters,
+                transaction,
+                where: { [Op.and]: [{ [targetKey]: keys }, associationWhere || {}] },
+                attributes: node.attributes,
+                include: node.filterIncludes,
+              });
+              pending.forEach((instance) => parents.set(instance.get(targetKey), instance));
+            }
             for (const instance of instances) {
-              setInstanceParent(instance);
+              const path = new Set([instance.get(targetKey)]);
+              let child = instance;
+              while (child) {
+                const parent = parents.get(child.get(foreignKey));
+                if (!parent || path.has(parent.get(targetKey))) break;
+                path.add(parent.get(targetKey));
+                const ancestor = node.model.build(lodash.omit(parent.dataValues, [association.as]), {
+                  isNewRecord: false,
+                  raw: true,
+                });
+                child[association.as] = child.dataValues[association.as] = ancestor;
+                child = ancestor;
+              }
             }
           }
         }
 
         if (associationType === 'BelongsToMany') {
+          const associationWhere = associationReloadWhere(node, this.rootQueryOptions?.as);
+          assertNoParentAliasPredicate(node, node.through?.where, this.rootQueryOptions?.as);
+
           const foreignKeyValues = node.parent.instances.map((instance) => instance.get(association.sourceKey));
 
           const hasOneOptions: HasOneOptions = {
-            as: '_pivot_',
+            as: associationPivotAlias(node),
             foreignKey: association.otherKey,
             sourceKey: association.targetKey,
           };
@@ -428,14 +850,15 @@ export class EagerLoadingTree {
           const pivotAssoc = new HasOne(association.target, association.through.model, hasOneOptions);
 
           instances = await node.model.findAll({
+            ...queryParameters,
             transaction,
             attributes: node.attributes,
+            ...(associationWhere ? { where: associationWhere } : {}),
             include: [
+              ...node.filterIncludes,
               {
                 association: pivotAssoc,
-                where: {
-                  [association.foreignKey]: foreignKeyValues,
-                },
+                where: { [Op.and]: [{ [association.foreignKey]: foreignKeyValues }, node.through?.where || {}] },
               },
             ],
             order: params.order || orderOption(association),
@@ -446,7 +869,7 @@ export class EagerLoadingTree {
       node.instances = instances;
 
       for (const child of node.children) {
-        const modelPrimaryKey = node.model.primaryKeyField || node.model.primaryKeyAttribute;
+        const modelPrimaryKey = node.model.primaryKeyAttribute;
         const nodeIds = instances.map((instance) => instance.get(modelPrimaryKey));
         await loadRecursive(child, nodeIds);
       }
@@ -459,9 +882,9 @@ export class EagerLoadingTree {
         const associationType = association.associationType;
 
         const setParentAccessor = (parentInstance) => {
-          const key = association.as;
+          const key = node.isPivotFilter ? association.options.realAs : association.as;
 
-          const children = parentInstance.getDataValue(association.as);
+          const children = parentInstance.getDataValue(key);
 
           if (association.isSingleAssociation) {
             const isEmpty = !children;
@@ -519,12 +942,13 @@ export class EagerLoadingTree {
           const foreignKey = association.foreignKey;
 
           const as = association.oneFromTarget.as;
+          const pivotAlias = associationPivotAlias(node);
 
           for (const instance of node.instances) {
             // set instance accessor
-            instance[as] = instance.dataValues[as] = instance['_pivot_'];
-            delete instance.dataValues['_pivot_'];
-            delete instance['_pivot_'];
+            instance[as] = instance.dataValues[as] = instance[pivotAlias];
+            delete instance.dataValues[pivotAlias];
+            delete instance[pivotAlias];
 
             const parentInstance = node.parent.instances.find(
               (parentInstance) => parentInstance.get(sourceKey) === instance.dataValues[as].get(foreignKey),
@@ -562,7 +986,7 @@ export class EagerLoadingTree {
       }
 
       // skip pivot attributes
-      if (node.association?.as === '_pivot_') {
+      if (node.isPivotFilter) {
         return;
       }
 
@@ -573,7 +997,9 @@ export class EagerLoadingTree {
         return;
       }
 
-      const nodeChildrenAs = node.children.map((child) => child.association.as);
+      const nodeChildrenAs = node.children.map((child) =>
+        child.isPivotFilter ? child.association.options.realAs : child.association.as,
+      );
 
       const includeAttributes = [...nodeRawAttributes, ...nodeChildrenAs];
 
