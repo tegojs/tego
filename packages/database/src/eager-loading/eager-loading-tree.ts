@@ -20,6 +20,7 @@ import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
 import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
+import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
 
 type IncludeType = {
   association: Association | string;
@@ -368,7 +369,21 @@ export class EagerLoadingTree {
     includeOption: Includeable | Includeable[];
     db: Database;
   }): EagerLoadingTree {
-    const { model, rootAttributes, includeOption, db, rootQueryOptions } = options;
+    const { model, db } = options;
+    const positionalReplacements = Array.isArray(options.rootQueryOptions?.replacements)
+      ? new PositionalReplacements(model.sequelize.dialect)
+      : undefined;
+    const rootQueryOptions = positionalReplacements
+      ? positionalReplacements.normalize({
+          ...options.rootQueryOptions,
+          attributes: options.rootAttributes,
+          order: options.rootOrder,
+          include: options.includeOption,
+        })
+      : options.rootQueryOptions;
+    const rootAttributes = positionalReplacements ? rootQueryOptions.attributes : options.rootAttributes;
+    const includeOption = positionalReplacements ? rootQueryOptions.include : options.includeOption;
+    if (positionalReplacements) rootQueryOptions[POSITIONAL_REPLACEMENTS] = positionalReplacements;
 
     const buildNode = (node) => {
       Object.setPrototypeOf(node, EagerLoadingNodeProto);
@@ -381,7 +396,7 @@ export class EagerLoadingTree {
       association: null,
       rawAttributes: lodash.cloneDeep(rootAttributes),
       attributes: lodash.cloneDeep(rootAttributes),
-      order: options.rootOrder,
+      order: positionalReplacements ? rootQueryOptions.order : options.rootOrder,
       children: [],
     });
 
@@ -596,6 +611,7 @@ export class EagerLoadingTree {
 
           instances = await node.model.findAll({
             ...findOptions,
+            [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS],
             ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
             ...(this.rootQueryOptions?.replacements === undefined
               ? {}
@@ -627,9 +643,12 @@ export class EagerLoadingTree {
       } else if (ids.length > 0) {
         const association = node.association;
         const associationType = association.associationType;
-        const queryParameters: Pick<FindOptions, 'replacements' | 'bind'> = lodash.pick(this.rootQueryOptions, [
-          'replacements',
-        ]);
+        const queryParameters: Pick<FindOptions, 'replacements' | 'bind'> & {
+          [POSITIONAL_REPLACEMENTS]?: PositionalReplacements;
+        } = {
+          ...lodash.pick(this.rootQueryOptions, ['replacements']),
+          [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS],
+        };
         if (this.rootQueryOptions?.bind) {
           const references = associationBindReferences(node);
           if (references.size) {

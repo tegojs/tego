@@ -350,6 +350,103 @@ describe('association visibility across query phases', () => {
     expect(rows.every((row) => row.get('target').tenantId === 'A')).toBe(true);
   });
 
+  it.each(['target', 'targets', 'notes'])(
+    'preserves positional replacement values when reloading a later %s predicate',
+    async (association) => {
+      const { sources, visibilityNotes } = await setup();
+      await visibilityNotes.model.bulkCreate([
+        { id: 1, sourceId: 1, tenantId: 'A' },
+        { id: 2, sourceId: 1, tenantId: 'B' },
+        { id: 3, sourceId: 3, tenantId: 'A' },
+      ]);
+      const earlier = association === 'target' ? 'targets' : 'target';
+      const rows = await sources.repository.find({
+        include: [
+          { association: earlier, required: true, where: Sequelize.literal(`"${earlier}"."id" > ?`) },
+          { association, required: true, where: Sequelize.literal(`"${association}"."tenantId" = ?`) },
+        ],
+        where: Sequelize.literal('"sources"."name" <> ?'),
+        replacements: [0, 'A', 'absent'],
+        appends: [association],
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1, 3]);
+      const targets = association === 'target' ? [rows[0].get(association)] : rows[0].get(association);
+      expect(targets.map((target) => target.id)).toEqual(association === 'targets' ? [1, 3] : [1]);
+    },
+  );
+
+  it('preserves positional replacement values when replaying a pivot predicate', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        {
+          association: 'targets',
+          required: true,
+          through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
+        },
+      ],
+      replacements: [0, 3],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([3]);
+  });
+
+  it('resolves pivot and target replacements in SQL order without changing reusable input', async () => {
+    const { sources } = await setup();
+    const targetWhere = '"targets"."tenantId" = ? /* ? */ AND \'?\' = \'?\'';
+    const pivotWhere = '"targets->links"."targetId" = ?+0';
+    const options = {
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        {
+          association: 'targets',
+          required: true,
+          where: Sequelize.literal(targetWhere),
+          through: { where: Sequelize.literal(pivotWhere) },
+        },
+      ],
+      where: Sequelize.literal('"sources"."name" <> ? -- ?\n'),
+      replacements: [0, 3, 'A', 'absent'],
+      appends: ['targets'],
+      sort: ['id'],
+    };
+
+    for (let read = 0; read < 2; read++) {
+      const rows = await sources.repository.find(options);
+      expect(rows.map((row) => row.id)).toEqual([1, 3]);
+      expect(rows[0].get('targets').map((target) => target.id)).toEqual([3]);
+    }
+    expect(options.include[1].where.val).toBe(targetWhere);
+    expect(options.include[1].through.where.val).toBe(pivotWhere);
+    expect(options.replacements).toEqual([0, 3, 'A', 'absent']);
+  });
+
+  it('resolves positional replacements after finder hooks reorder policy joins', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'reorder-policy-joins', (options) => {
+      expect(options.replacements).toEqual(['A', 0]);
+      if (Array.isArray(options.include)) options.include.reverse();
+    });
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'target', required: true, where: Sequelize.literal('"target"."id" > ?') },
+        { association: 'targets', required: true, where: Sequelize.literal('"targets"."tenantId" = ?') },
+      ],
+      replacements: ['A', 0],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
+  });
+
   it('does not forward root-only bind parameters to unrelated association queries', async () => {
     const { sources } = await setup();
     const rows = await sources.repository.find({

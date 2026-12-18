@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 
 import lodash from 'lodash';
+import { QueryTypes } from 'sequelize';
 
 import Database from './database';
+import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './eager-loading/positional-replacements';
 import { IdentifierError } from './errors/identifier-error';
 
 export function md5(value: string) {
@@ -85,8 +87,22 @@ function patchDescribeTableQuery(queryGenerator) {
 }
 
 export function patchSequelizeQueryInterface(db: Database) {
+  const queryInterface = db.sequelize.getQueryInterface();
+  const select = queryInterface.select;
+  queryInterface.select = async function (model, tableName, options) {
+    const positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
+    if (!(positionalReplacements instanceof PositionalReplacements)) {
+      return select.call(this, model, tableName, options);
+    }
+    // Resolve positions only after finder hooks and SQL generation, and keep the
+    // mapping on this request's plan for all subsequent hydration statements.
+    const queryOptions = { ...options, type: QueryTypes.SELECT, model };
+    const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
+    queryOptions.replacements = positionalReplacements.resolve(sql, options.replacements);
+    return this.sequelize.query(sql, queryOptions);
+  };
+
   if (db.inDialect('postgres')) {
-    const queryInterface = db.sequelize.getQueryInterface();
     const commitTransaction = queryInterface.commitTransaction;
     queryInterface.commitTransaction = async function (transaction, options) {
       try {
