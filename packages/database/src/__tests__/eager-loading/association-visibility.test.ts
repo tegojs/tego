@@ -182,6 +182,32 @@ describe('association visibility across query phases', () => {
     },
   );
 
+  it('uses finder-hook replacements when reloading an expanded association', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'replace-expanded-target-tenant', (options) => {
+      if (!Array.isArray(options.include)) return;
+      const targetsInclude = options.include.find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      }) as IncludeOptions | undefined;
+      if (!targetsInclude) return;
+
+      targetsInclude.where = Sequelize.literal('"targets"."tenantId" = :tenant');
+      options.replacements = { ...(options.replacements || {}), tenant: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+      replacements: { tenant: 'A' },
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
+  });
+
   it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
     const { sources } = await setup();
     const originalFindAll = sources.model.findAll.bind(sources.model);
@@ -664,6 +690,95 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([2, 3]);
     expect(rows.map((row) => row.get('target').get('owner').tenantId)).toEqual(['A', 'A']);
+  });
+
+  it('transfers nested hook policies after selection joins receive qualified aliases', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'replace-nested-owner-tenant', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      const ownerInclude = (targetInclude as IncludeOptions | undefined)?.include?.find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'owner' : association.as === 'owner';
+      }) as IncludeOptions | undefined;
+      if (ownerInclude) ownerInclude.where = { tenantId: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target.owner'],
+      include: [
+        {
+          association: 'target',
+          required: true,
+          include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').get('owner').tenantId).toBe('B');
+  });
+
+  it('passes effective hydration options to afterFind hooks', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+      { tenantId: 'A', sourceId: 3 },
+    ]);
+    const receivedOptions: any[] = [];
+    sources.model.addHook('afterFind', 'capture-hydration-options', (_rows, options) => {
+      receivedOptions.push(options);
+    });
+
+    await sources.repository.find({
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      limit: 2,
+      offset: 1,
+      sort: ['id'],
+    });
+
+    const hydrationOptions = receivedOptions.find((options) => options.include?.length === 0);
+    expect(hydrationOptions).toBeDefined();
+    expect(hydrationOptions.hooks).toBe(false);
+    expect(hydrationOptions.where).toBeDefined();
+  });
+
+  it('removes page limits from the root eligibility query used during hydration', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    const originalQuery = db.sequelize.query.bind(db.sequelize);
+    const statements: string[] = [];
+    const query = vi.spyOn(db.sequelize, 'query').mockImplementation((sql: any, options: any) => {
+      if (typeof sql === 'string') statements.push(sql);
+      return originalQuery(sql, options);
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        limit: 1,
+        offset: 1,
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([2]);
+      const hydrationStatement = statements.find((sql) => /\bIN\s*\(\s*\(?SELECT/i.test(sql));
+      expect(hydrationStatement).toBeDefined();
+      expect(hydrationStatement).not.toMatch(/\bLIMIT\b|\bOFFSET\b/i);
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it('keeps to-many ordering with an alias-qualified target predicate', async () => {

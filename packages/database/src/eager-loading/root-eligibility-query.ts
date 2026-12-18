@@ -5,6 +5,7 @@ export const ROOT_ELIGIBILITY_QUERY_CAPTURE = Symbol('rootEligibilityQueryCaptur
 export interface CapturedRootEligibilityQuery {
   sql: string;
   replacements?: unknown;
+  sourceReplacements?: unknown;
   bind?: unknown;
   include?: IncludeOptions[];
 }

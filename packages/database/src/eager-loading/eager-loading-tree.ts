@@ -21,7 +21,11 @@ import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/appen
 import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
-import { ROOT_ELIGIBILITY_QUERY_CAPTURE, RootEligibilityQueryCapture } from './root-eligibility-query';
+import {
+  CapturedRootEligibilityQuery,
+  ROOT_ELIGIBILITY_QUERY_CAPTURE,
+  RootEligibilityQueryCapture,
+} from './root-eligibility-query';
 
 type IncludeType = {
   association: Association | string;
@@ -32,8 +36,13 @@ type IncludeType = {
   [key: string]: any;
 };
 
+const ORIGINAL_ASSOCIATION_NAME = Symbol('originalAssociationName');
+
 function includeAssociationName(include: IncludeType): string | undefined {
-  return typeof include.association === 'string' ? include.association : include.association?.as;
+  return typeof include.association === 'string'
+    ? include.association
+    : (include.association as Association & { [ORIGINAL_ASSOCIATION_NAME]?: string })?.[ORIGINAL_ASSOCIATION_NAME] ||
+        include.association?.as;
 }
 
 function eligibilityIncludes(includes: IncludeType[] = []): IncludeType[] {
@@ -323,6 +332,7 @@ function reloadFilterIncludes(node: EagerLoadingNode): IncludeOptions[] {
     // These joins only constrain selection. Preserve their original SQL aliases
     // without changing the model's registered associations or response fields.
     const queryAssociation = Object.create(association) as Association;
+    Object.defineProperty(queryAssociation, ORIGINAL_ASSOCIATION_NAME, { value: association.as });
     queryAssociation.as = `${associationAliasPath(node)}->${association.as}`;
     return { ...include, association: queryAssociation };
   });
@@ -428,6 +438,7 @@ export class EagerLoadingTree {
   public root: EagerLoadingNode;
   db: Database;
   private rootQueryOptions: any = {};
+  private rootEligibilityQuery?: CapturedRootEligibilityQuery;
 
   constructor(root: EagerLoadingNode) {
     this.root = root;
@@ -625,6 +636,7 @@ export class EagerLoadingTree {
             transaction,
           });
           if (eligibilityQueryCapture.query?.include) {
+            this.rootEligibilityQuery = eligibilityQueryCapture.query;
             applyRootQueryIncludes(node, eligibilityQueryCapture.query.include, includeForAll);
           }
         } else {
@@ -656,6 +668,7 @@ export class EagerLoadingTree {
           if (!eligibilityQuery) {
             throw new Error('Root eligibility query was not captured after finder hooks');
           }
+          this.rootEligibilityQuery = eligibilityQuery;
           if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
 
           const findOptions: any = {
@@ -673,14 +686,15 @@ export class EagerLoadingTree {
             hooks: false,
           };
 
-          instances = await node.model.findAll({
+          const hydrationOptions = {
             ...findOptions,
             ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
             transaction,
             include: [],
-          });
+          };
+          instances = await node.model.findAll(hydrationOptions);
           if (this.rootQueryOptions?.hooks !== false) {
-            await node.model.runHooks('afterFind', instances);
+            await node.model.runHooks('afterFind', instances, hydrationOptions);
           }
           // ID selection already applied root and association ordering before paging.
           // Reuse that order without adding sort joins to the hydration result.
@@ -705,18 +719,19 @@ export class EagerLoadingTree {
       } else if (ids.length > 0) {
         const association = node.association;
         const associationType = association.associationType;
+        const hasCapturedQuery = Boolean(this.rootEligibilityQuery);
+        const sourceReplacements = hasCapturedQuery
+          ? this.rootEligibilityQuery.sourceReplacements
+          : this.rootQueryOptions?.replacements;
+        const sourceBind = hasCapturedQuery ? this.rootEligibilityQuery.bind : this.rootQueryOptions?.bind;
         const queryParameters: Pick<FindOptions, 'replacements' | 'bind'> & {
           [POSITIONAL_REPLACEMENTS]?: PositionalReplacements;
-        } = {
-          ...lodash.pick(this.rootQueryOptions, ['replacements']),
-          [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS],
-        };
-        if (this.rootQueryOptions?.bind) {
+        } = { [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS] };
+        if (sourceReplacements !== undefined) queryParameters.replacements = sourceReplacements;
+        if (sourceBind !== undefined) {
           const references = associationBindReferences(node);
           if (references.size) {
-            queryParameters.bind = Array.isArray(this.rootQueryOptions.bind)
-              ? this.rootQueryOptions.bind
-              : lodash.pick(this.rootQueryOptions.bind, [...references]);
+            queryParameters.bind = Array.isArray(sourceBind) ? sourceBind : lodash.pick(sourceBind, [...references]);
           }
         }
 

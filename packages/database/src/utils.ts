@@ -102,12 +102,32 @@ export function patchSequelizeQueryInterface(db: Database) {
     // Capture the same post-hook SQL used to select root IDs so later eligibility
     // checks cannot silently revert a finder hook's include policy.
     const queryOptions: any = { ...options, type: QueryTypes.SELECT, model };
+    let eligibilitySql: string | undefined;
+    if (queryCapture instanceof RootEligibilityQueryCapture) {
+      const cloneIncludes = (includes: any[] = []) =>
+        includes.map((include) => ({
+          ...include,
+          ...(include.include ? { include: cloneIncludes(include.include) } : {}),
+          ...(include.through ? { through: { ...include.through } } : {}),
+        }));
+      const eligibilityQueryOptions = {
+        ...queryOptions,
+        include: cloneIncludes(queryOptions.include || []),
+      };
+      delete eligibilityQueryOptions.limit;
+      delete eligibilityQueryOptions.offset;
+      eligibilitySql = this.queryGenerator.selectQuery(tableName, eligibilityQueryOptions, model);
+    }
     const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
     const resolved =
       positionalReplacements instanceof PositionalReplacements
         ? positionalReplacements.resolve(sql, options.replacements)
         : { sql, replacements: queryOptions.replacements };
     if (queryCapture instanceof RootEligibilityQueryCapture) {
+      const resolvedEligibility =
+        positionalReplacements instanceof PositionalReplacements
+          ? positionalReplacements.resolve(eligibilitySql!, queryOptions.replacements)
+          : { sql: eligibilitySql!, replacements: queryOptions.replacements };
       const snapshotIncludes = (includes: any[] = []) =>
         includes.map((include) => ({
           association: include.association,
@@ -117,8 +137,9 @@ export function patchSequelizeQueryInterface(db: Database) {
           include: snapshotIncludes(include.include || []),
         }));
       queryCapture.query = {
-        sql: resolved.sql.replace(/;\s*$/, ''),
-        replacements: resolved.replacements,
+        sql: resolvedEligibility.sql.replace(/;\s*$/, ''),
+        replacements: resolvedEligibility.replacements,
+        sourceReplacements: queryOptions.replacements,
         bind: queryOptions.bind,
         include: snapshotIncludes(queryOptions.include || []),
       };
