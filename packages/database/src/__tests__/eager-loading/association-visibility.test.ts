@@ -504,6 +504,43 @@ describe('association visibility across query phases', () => {
     expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
   });
 
+  it('preserves hook-added positional values when reloading later associations', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+    ]);
+    await visibilityLabels.model.bulkCreate([
+      { id: 1, tenantId: 'A', sourceId: 1 },
+      { id: 2, tenantId: 'B', sourceId: 1 },
+    ]);
+    sources.model.addHook('beforeFindAfterOptions', 'add-positional-association-policies', (options) => {
+      const includes = Array.isArray(options.include) ? options.include : [];
+      for (const associationName of ['notes', 'labels'] as const) {
+        const include = includes.find((candidate) => {
+          if (!candidate || typeof candidate !== 'object' || !('association' in candidate)) return false;
+          const association = (candidate as IncludeOptions).association;
+          return typeof association === 'string' ? association === associationName : association.as === associationName;
+        }) as IncludeOptions | undefined;
+        if (include) include.where = Sequelize.literal(`"${associationName}"."tenantId" = ?`);
+      }
+    });
+
+    const rows = await sources.repository.find({
+      include: [
+        { association: 'notes', required: true, where: { tenantId: 'A' } },
+        { association: 'labels', required: true, where: { tenantId: 'B' } },
+      ],
+      replacements: ['A', 'B'],
+      appends: ['notes', 'labels'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('notes').map((note) => note.tenantId)).toEqual(['A']);
+    expect(rows[0].get('labels').map((label) => label.tenantId)).toEqual(['B']);
+  });
+
   it('resolves a positional pivot predicate first encountered in an optional expansion', async () => {
     const { sources } = await setup();
     const rows = await sources.repository.find({

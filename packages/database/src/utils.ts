@@ -102,6 +102,9 @@ export function patchSequelizeQueryInterface(db: Database) {
     // Capture the same post-hook SQL used to select root IDs so later eligibility
     // checks cannot silently revert a finder hook's include policy.
     const queryOptions: any = { ...options, type: QueryTypes.SELECT, model };
+    if (positionalReplacements instanceof PositionalReplacements) {
+      Object.assign(queryOptions, positionalReplacements.normalize(queryOptions));
+    }
     let eligibilitySql: string | undefined;
     if (queryCapture instanceof RootEligibilityQueryCapture) {
       const cloneIncludes = (includes: any[] = []) =>

@@ -33,20 +33,34 @@ export class PositionalReplacements {
   }
 
   normalize<T extends object>(options: T): T {
+    const seen = new WeakMap<object, unknown>();
     const clone = (value: unknown): unknown => {
+      if (value && typeof value === 'object') {
+        if (seen.has(value)) return seen.get(value);
+
+        if (Array.isArray(value)) {
+          const copy: unknown[] = [];
+          seen.set(value, copy);
+          value.forEach((item, index) => (copy[index] = clone(item)));
+          return copy;
+        }
+      }
+
       if (value instanceof Utils.Literal && typeof value.val === 'string') {
         const names: string[] = [];
         const sql = this.normalizeSql(value.val, names);
         this.names.push(...names);
-        return new Utils.Literal(sql);
+        const copy = new Utils.Literal(sql);
+        seen.set(value, copy);
+        return copy;
       }
-      if (Array.isArray(value)) return value.map(clone);
       if (
         value &&
         typeof value === 'object' &&
         (lodash.isPlainObject(value) || value instanceof Utils.SequelizeMethod)
       ) {
         const copy = Object.create(Object.getPrototypeOf(value));
+        seen.set(value, copy);
         for (const key of Reflect.ownKeys(value)) copy[key] = clone(value[key]);
         return copy;
       }
