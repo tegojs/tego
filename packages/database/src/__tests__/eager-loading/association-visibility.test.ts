@@ -452,6 +452,7 @@ describe('association visibility across query phases', () => {
   it('resolves a positional pivot predicate first encountered in an optional expansion', async () => {
     const { sources } = await setup();
     const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
       include: [
         {
           association: 'targets',
@@ -459,7 +460,7 @@ describe('association visibility across query phases', () => {
           through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
         },
       ],
-      replacements: [3],
+      replacements: [0, 3],
       appends: ['targets'],
       sort: ['id'],
     });

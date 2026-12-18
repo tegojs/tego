@@ -12,6 +12,7 @@ export class PositionalReplacements {
   private readonly names: string[] = [];
   private readonly prefix = `tego_${randomUUID().replace(/-/g, '')}_`;
   private resolved?: Record<string, unknown>;
+  private nextReplacementIndex = 0;
 
   constructor(private readonly dialect: Parameters<typeof injectReplacements>[1]) {}
 
@@ -70,14 +71,16 @@ export class PositionalReplacements {
     sql = this.normalizeSql(sql, statementNames);
     const replacements: Record<string, unknown> = { ...this.resolved };
     const ordered: Record<string, unknown> = {};
-    let index = 0;
+    const plannedNames = new Set(this.names);
+    let statementIndex = 0;
     for (const name of [...this.names, ...statementNames]) {
       Object.defineProperty(ordered, name, {
         get: () => {
-          const value = values[index++];
+          const positionalIndex = statementIndex++;
           if (this.resolved && Object.prototype.hasOwnProperty.call(this.resolved, name)) {
             return this.resolved[name];
           }
+          const value = plannedNames.has(name) ? values[this.nextReplacementIndex++] : values[positionalIndex];
           if (Object.prototype.hasOwnProperty.call(replacements, name) && !lodash.isEqual(replacements[name], value)) {
             throw new Error('Repeated positional replacements must have equal values; use named replacements instead');
           }
@@ -88,6 +91,9 @@ export class PositionalReplacements {
     }
     // Resolve in SQL order, which can differ from the input object's traversal order.
     injectReplacements(sql, this.dialect, ordered);
+    // A statement-local raw placeholder also occupies a caller replacement slot,
+    // even when it was introduced after the include plan was normalized.
+    this.nextReplacementIndex = Math.max(this.nextReplacementIndex, statementIndex);
     this.resolved = lodash.pick(replacements, this.names);
     return { sql, replacements };
   }
