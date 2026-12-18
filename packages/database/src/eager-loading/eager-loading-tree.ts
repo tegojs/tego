@@ -205,16 +205,13 @@ function assertNoParentAliasPredicate(node: EagerLoadingNode, where: WhereOption
   const associationPath: string[] = [];
   let current = parent;
   while (current) {
-    const tableName = current.model.getTableName();
     if (current.association?.as) {
       associationPath.unshift(current.association.as);
       aliases.push(current.association.as);
     }
-    aliases.push(
-      current.model.name,
-      typeof tableName === 'string' ? tableName : tableName.tableName,
-      typeof tableName === 'string' || !tableName.schema ? undefined : `${tableName.schema}.${tableName.tableName}`,
-    );
+    // Sequelize qualifies joined rows with model or association aliases. Physical
+    // table names are not necessarily SQL aliases and can collide with a target alias.
+    aliases.push(current.model.name);
     if (associationPath.length) {
       aliases.push(associationPath.join('.'), associationPath.join('->'));
     }

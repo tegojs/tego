@@ -1052,6 +1052,38 @@ describe('association visibility across query phases', () => {
     ).rejects.toThrow(/correlated.*parent alias/i);
   });
 
+  it('does not mistake the root physical table name for the BelongsTo target alias', async () => {
+    await setup();
+    const renamedSources = db.collection({
+      name: 'renamedSources',
+      tableName: 'root_rows',
+      fields: [{ type: 'belongsTo', name: 'root_rows', target: 'targets' }],
+    });
+    await db.sync();
+    const foreignKey = renamedSources.model.associations.root_rows.foreignKey;
+    await renamedSources.repository.create({
+      values: [
+        { id: 1, [foreignKey]: 1 },
+        { id: 2, [foreignKey]: 2 },
+      ],
+    });
+
+    const rows = await renamedSources.repository.find({
+      appends: ['root_rows'],
+      include: [
+        {
+          association: 'root_rows',
+          required: true,
+          where: Sequelize.literal('"root_rows"."tenantId" = \'A\''),
+        },
+      ],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('root_rows').tenantId).toBe('A');
+  });
+
   it.each(['target', 'targets'] as const)('keeps required nested predicates when reloading %s', async (association) => {
     const { sources } = await setup();
     const row = await sources.repository.findOne({
