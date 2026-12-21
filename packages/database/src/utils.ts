@@ -117,9 +117,19 @@ export function patchSequelizeQueryInterface(db: Database) {
         ...queryOptions,
         include: cloneIncludes(queryOptions.include || []),
       };
+      const primaryKey = queryOptions.model?.primaryKeyAttribute;
       delete eligibilityQueryOptions.limit;
       delete eligibilityQueryOptions.offset;
-      eligibilitySql = this.queryGenerator.selectQuery(tableName, eligibilityQueryOptions, model);
+      const fullEligibilitySql = this.queryGenerator
+        .selectQuery(tableName, eligibilityQueryOptions, model)
+        .replace(/;\s*$/, '');
+      if (primaryKey) {
+        const eligibilityAlias = this.queryGenerator.quoteIdentifier('_tego_root_eligibility');
+        const primaryKeyAlias = this.queryGenerator.quoteIdentifier(primaryKey);
+        eligibilitySql = `SELECT ${eligibilityAlias}.${primaryKeyAlias} FROM (${fullEligibilitySql}) AS ${eligibilityAlias}`;
+      } else {
+        eligibilitySql = fullEligibilitySql;
+      }
     }
     const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
     const resolved =

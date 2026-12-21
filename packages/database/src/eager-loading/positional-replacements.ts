@@ -33,15 +33,16 @@ export class PositionalReplacements {
   }
 
   normalize<T extends object>(options: T): T {
-    const seen = new WeakMap<object, unknown>();
+    const active = new WeakMap<object, unknown>();
     const clone = (value: unknown): unknown => {
       if (value && typeof value === 'object') {
-        if (seen.has(value)) return seen.get(value);
+        if (active.has(value)) return active.get(value);
 
         if (Array.isArray(value)) {
           const copy: unknown[] = [];
-          seen.set(value, copy);
+          active.set(value, copy);
           value.forEach((item, index) => (copy[index] = clone(item)));
+          active.delete(value);
           return copy;
         }
       }
@@ -51,7 +52,6 @@ export class PositionalReplacements {
         const sql = this.normalizeSql(value.val, names);
         this.names.push(...names);
         const copy = new Utils.Literal(sql);
-        seen.set(value, copy);
         return copy;
       }
       if (
@@ -60,8 +60,9 @@ export class PositionalReplacements {
         (lodash.isPlainObject(value) || value instanceof Utils.SequelizeMethod)
       ) {
         const copy = Object.create(Object.getPrototypeOf(value));
-        seen.set(value, copy);
+        active.set(value, copy);
         for (const key of Reflect.ownKeys(value)) copy[key] = clone(value[key]);
+        active.delete(value);
         return copy;
       }
       // Keep models, associations, transactions and caller context opaque.

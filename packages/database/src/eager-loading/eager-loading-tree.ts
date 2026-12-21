@@ -273,7 +273,7 @@ function associationBindReferences(node: EagerLoadingNode): Set<string> {
 
 function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): WhereOptions | undefined {
   assertNoParentAliasPredicate(node, node.where, rootAlias);
-  if (!node.where || node.association.as === node.model.name || !predicateNeedsQueryAlias(node.where)) {
+  if (!node.where || associationAliasPath(node) === node.model.name || !predicateNeedsQueryAlias(node.where)) {
     return node.where;
   }
 
@@ -325,6 +325,8 @@ function reloadFilterIncludes(node: EagerLoadingNode): IncludeOptions[] {
     const association =
       typeof include.association === 'string' ? node.model.associations[include.association] : include.association;
     if (!association) return include;
+    if ((association as Association & { [ORIGINAL_ASSOCIATION_NAME]?: string })[ORIGINAL_ASSOCIATION_NAME])
+      return include;
 
     // These joins only constrain selection. Preserve their original SQL aliases
     // without changing the model's registered associations or response fields.
@@ -339,41 +341,73 @@ function applyIncludePolicies(
   current: IncludeOptions[],
   source: IncludeType[] = [],
   baseline: IncludeType[] = [],
+  model?: ModelStatic<any>,
 ): IncludeOptions[] {
-  return current.map((include) => {
-    const updated = source.find(
-      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
-    );
-    if (!updated) return include;
-    const original = baseline.find(
-      (candidate) => includeAssociationName(candidate) === includeAssociationName(include as IncludeType),
-    );
+  const result: IncludeOptions[] = current.flatMap((include) => {
+    const associationName = includeAssociationName(include as IncludeType);
+    const original = baseline.find((candidate) => includeAssociationName(candidate) === associationName);
+    const updated = source.find((candidate) => includeAssociationName(candidate) === associationName);
+    if (original && !updated) return [];
+    if (!updated) return [include];
     const whereChanged = !lodash.isEqual(updated.where, original?.where);
     const throughWhereChanged = !lodash.isEqual(updated.through?.where, original?.through?.where);
-
-    return {
-      ...include,
-      ...(whereChanged ? { where: updated.where } : {}),
-      ...(throughWhereChanged
-        ? {
-            through: {
-              ...include.through,
-              where: updated.through.where,
-              as: updated.through.as ?? include.through?.as,
-            },
-          }
-        : {}),
-      ...(include.include
-        ? {
-            include: applyIncludePolicies(
-              lodash.castArray(include.include) as IncludeOptions[],
-              updated.include || [],
-              original?.include || [],
-            ),
-          }
-        : {}),
-    };
+    return [
+      {
+        ...include,
+        ...(updated.required !== undefined && updated.required !== original?.required
+          ? { required: updated.required }
+          : {}),
+        ...(whereChanged ? { where: updated.where } : {}),
+        ...(throughWhereChanged
+          ? {
+              through: {
+                ...include.through,
+                where: updated.through.where,
+                as: updated.through.as ?? include.through?.as,
+              },
+            }
+          : {}),
+        ...(include.include
+          ? {
+              include: applyIncludePolicies(
+                lodash.castArray(include.include) as IncludeOptions[],
+                updated.include || [],
+                original?.include || [],
+                include.model as ModelStatic<any>,
+              ),
+            }
+          : {}),
+      },
+    ];
   });
+
+  for (const updated of source) {
+    const associationName = includeAssociationName(updated);
+    if (current.some((include) => includeAssociationName(include as IncludeType) === associationName)) continue;
+    const original = baseline.find((candidate) => includeAssociationName(candidate) === associationName);
+    const becameRequired =
+      Boolean(associationName) && (updated.required === true || (updated.required !== false && Boolean(updated.where)));
+    const changed =
+      !original || updated.required !== original.required || !lodash.isEqual(updated.where, original.where);
+    if (becameRequired && changed) {
+      const association =
+        typeof updated.association === 'string' ? model?.associations[associationName] : updated.association;
+      if (!association) {
+        throw new Error(`Required policy association "${associationName}" is not registered on ${model?.name}`);
+      }
+      result.push(...requiredIncludes([{ ...updated, association }]));
+    }
+  }
+
+  return result;
+}
+
+function containsWhereClause(where: unknown, clause: unknown, visited = new WeakSet<object>()): boolean {
+  if (lodash.isEqual(where, clause)) return true;
+  if (!where || typeof where !== 'object' || visited.has(where)) return false;
+  visited.add(where);
+  const and = (where as Record<PropertyKey, unknown>)[Op.and];
+  return Array.isArray(and) && and.some((condition) => containsWhereClause(condition, clause, visited));
 }
 
 function applyRootQueryIncludes(
@@ -384,12 +418,21 @@ function applyRootQueryIncludes(
   const queryIncludes = lodash.castArray(includes) as IncludeType[];
   for (const child of node.children) {
     const include = queryIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
-    if (!include) continue;
     const baseline = baselineIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+    if (!include) {
+      if (baseline) {
+        child.where = (child.association as any).scope;
+        if (child.through) child.through = { ...child.through, where: undefined };
+        child.filterIncludes = applyIncludePolicies(child.filterIncludes, [], baseline.include || [], child.model);
+        applyRootQueryIncludes(child, [], baseline.include || []);
+      }
+      continue;
+    }
 
     if (!lodash.isEqual(include.where, baseline?.where)) {
       const scope = (child.association as any).scope;
-      child.where = scope ? { [Op.and]: [include.where || {}, scope] } : include.where;
+      const hasScope = scope && containsWhereClause(include.where, scope);
+      child.where = scope && !hasScope ? { [Op.and]: [include.where || {}, scope] } : include.where || scope;
     }
     if (!lodash.isEqual(include.through?.where, baseline?.through?.where) && (include.through || child.through)) {
       child.through = {
@@ -399,7 +442,12 @@ function applyRootQueryIncludes(
           : { where: undefined }),
       };
     }
-    child.filterIncludes = applyIncludePolicies(child.filterIncludes, include.include || [], baseline?.include || []);
+    child.filterIncludes = applyIncludePolicies(
+      child.filterIncludes,
+      include.include || [],
+      baseline?.include || [],
+      child.model,
+    );
     applyRootQueryIncludes(child, lodash.castArray(include.include || []), baseline?.include || []);
   }
 }
@@ -800,7 +848,12 @@ export class EagerLoadingTree {
             const visited = new Set(parents.keys());
             let pending = instances;
             // Authorize each ancestor and let the ORM escape keys, including string primary keys.
+            const maxRecursiveDepth = 100;
+            let recursiveDepth = 0;
             while (pending.length) {
+              if (recursiveDepth++ >= maxRecursiveDepth) {
+                throw new Error(`Recursive association loading exceeded ${maxRecursiveDepth} levels`);
+              }
               const keys = [...new Set(pending.map((instance) => instance.get(foreignKey)))].filter(
                 (key) => key != null && !visited.has(key),
               );

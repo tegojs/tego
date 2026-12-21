@@ -48,4 +48,24 @@ describe('tree query primary keys', () => {
       expect(await categories.repository.count()).toBe(4);
     },
   );
+
+  it('supports inherited object property names as tree keys', async () => {
+    const categories = db.collection({
+      name: 'categories',
+      tree: 'adjacency-list',
+      autoGenId: false,
+      fields: [
+        { name: 'id', type: 'string', primaryKey: true },
+        { name: 'parent', type: 'belongsTo', target: 'categories', foreignKey: 'parentId', treeParent: true },
+        { name: 'children', type: 'hasMany', target: 'categories', foreignKey: 'parentId', treeChildren: true },
+      ],
+    });
+    await db.sync();
+    await categories.model.bulkCreate([{ id: 'constructor' }, { id: 'toString', parentId: 'constructor' }]);
+
+    const rows = await categories.repository.find({ filterByTk: 'constructor', tree: true });
+
+    expect(rows.map((row) => row.id)).toEqual(['constructor']);
+    expect(rows[0].get('children').map((row) => row.id)).toEqual(['toString']);
+  });
 });

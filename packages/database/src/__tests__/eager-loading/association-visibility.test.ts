@@ -178,7 +178,8 @@ describe('association visibility across query phases', () => {
       });
 
       expect(rows.map((row) => row.id)).toEqual([1, 2]);
-      expect(rows.every((row) => row.get('targets').every((target) => target.tenantId === 'B'))).toBe(true);
+      expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[2], [2]]);
+      expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
     },
   );
 
@@ -205,6 +206,7 @@ describe('association visibility across query phases', () => {
     });
 
     expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[2], [2]]);
     expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
   });
 
@@ -272,6 +274,62 @@ describe('association visibility across query phases', () => {
     } finally {
       findAll.mockRestore();
     }
+  });
+
+  it('projects only the root key from the captured eligibility query', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([{ tenantId: 'A', sourceId: 1 }]);
+    sources.model.addHook('beforeFindAfterOptions', 'add-eligibility-projection', (options) => {
+      options.attributes = [
+        ...(Array.isArray(options.attributes) ? options.attributes : []),
+        [Sequelize.literal('1'), 'hookProjection'],
+      ];
+    });
+
+    const rows = await sources.repository.find({
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      appends: ['target'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+  });
+
+  it('keeps hook projection aliases inside eligibility SQL while returning only root keys', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFindAfterOptions', 'add-eligibility-having-projection', (options) => {
+      options.attributes = [
+        ...(Array.isArray(options.attributes) ? options.attributes : []),
+        [Sequelize.literal('1'), 'hookProjection'],
+      ];
+      options.having = Sequelize.where(Sequelize.col('hookProjection'), Op.eq, 1);
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+  });
+
+  it('normalizes each occurrence of a reused positional Literal independently', async () => {
+    const { sources } = await setup();
+    const sharedPredicate = Sequelize.literal('"sources"."id" > ?');
+
+    const rows = await sources.repository.find({
+      where: { [Op.and]: [sharedPredicate, sharedPredicate] },
+      replacements: [1, 2],
+      appends: ['target'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(rows[0].get('target').id).toBe(3);
   });
 
   it('preserves the selected root order without hydrating association sort joins', async () => {
@@ -763,6 +821,49 @@ describe('association visibility across query phases', () => {
     expect(rows[0].get('target').get('owner').tenantId).toBe('B');
   });
 
+  it('removes a required nested join removed by a root finder hook', async () => {
+    const { sources, targets } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'remove-required-owner-tenant', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      if (targetInclude) (targetInclude as IncludeOptions).include = [];
+    });
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterRootSelection = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterRootSelection) {
+        afterRootSelection = false;
+        await targets.model.update({ ownerId: 2 }, { where: { id: 2 } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        filterByTk: 2,
+        appends: ['target.owner'],
+        include: [
+          {
+            association: 'target',
+            required: true,
+            include: [{ association: 'owner', required: true, where: { tenantId: 'A' } }],
+          },
+        ],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([2]);
+      expect(rows[0].get('target').get('owner').tenantId).toBe('B');
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
   it('passes effective hydration options to afterFind hooks', async () => {
     const { sources, visibilityNotes } = await setup();
     await visibilityNotes.model.bulkCreate([
@@ -1145,5 +1246,25 @@ describe('association visibility across query phases', () => {
     const rows = await categories.repository.find({ appends: ['parent(recursively=true)'], sort: ['id'] });
     expect(rows.map((row) => row.id)).toEqual([1, 2]);
     expect(() => JSON.stringify(rows)).not.toThrow();
+  });
+
+  it('bounds recursive association query depth', async () => {
+    const categories = db.collection({
+      name: 'deepCategories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'deepCategories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    const rows = Array.from({ length: 102 }, (_, index) => ({
+      id: index + 1,
+      parentId: index === 0 ? null : index,
+    }));
+    await categories.model.bulkCreate(rows);
+
+    await expect(
+      categories.repository.findOne({
+        filterByTk: 102,
+        appends: ['parent(recursively=true)'],
+      }),
+    ).rejects.toThrow(/exceeded 100 levels/);
   });
 });
