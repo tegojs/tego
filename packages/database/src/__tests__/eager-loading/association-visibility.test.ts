@@ -178,9 +178,8 @@ describe('association visibility across query phases', () => {
         sort: ['id'],
       });
 
-      expect(rows.map((row) => row.id)).toEqual([1, 2]);
-      expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[2], [2]]);
-      expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(rows[0].get('targets')).toEqual([]);
     },
   );
 
@@ -206,9 +205,60 @@ describe('association visibility across query phases', () => {
       sort: ['id'],
     });
 
-    expect(rows.map((row) => row.id)).toEqual([1, 2]);
-    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[2], [2]]);
-    expect(rows.map((row) => row.get('targets').map((target) => target.tenantId))).toEqual([['B'], ['B']]);
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('targets')).toEqual([]);
+  });
+
+  it('keeps middleware HasMany visibility when a root hook changes the join predicate', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 2 },
+    ]);
+    sources.model.addHook('beforeFindAfterOptions', 'replace-hasmany-visibility', (options) => {
+      const notes = (Array.isArray(options.include) ? options.include : []).find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'notes' : association.as === 'notes';
+      }) as IncludeOptions | undefined;
+      if (notes) notes.where = { tenantId: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      appends: ['notes'],
+      sort: ['id'],
+    });
+
+    expect(rows).toEqual([]);
+  });
+
+  it('forwards array binds for retained hydration joins', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFind', 'array-bound-hydration-join', (options) => {
+      if (options.limit !== undefined || (Array.isArray(options.include) && options.include.length)) return;
+      options.include = [
+        {
+          association: 'target',
+          required: true,
+          attributes: [],
+          where: Sequelize.literal('"target"."tenantId" = $1'),
+        },
+      ];
+      options.bind = ['A'];
+      options.attributes = [[Sequelize.col('target.tenantId'), 'hookTenant']];
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      limit: 1,
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('hookTenant')).toBe('A');
   });
 
   it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
@@ -475,7 +525,7 @@ describe('association visibility across query phases', () => {
     });
     sources.model.addHook('afterFind', 'capture-hydration-includes', (_rows, options) => {
       const hydrationOptions = options as any;
-      if (hydrationOptions.hooks === false) {
+      if (hydrationOptions.hooks !== false) {
         hydratedAssociations = (Array.isArray(hydrationOptions.include) ? hydrationOptions.include : []).map(
           (include) => (typeof include.association === 'string' ? include.association : include.association?.as),
         );
@@ -1207,7 +1257,7 @@ describe('association visibility across query phases', () => {
     });
 
     expect(rows.map((row) => row.id)).toEqual([1]);
-    expect(rows[0].get('target').get('owner').tenantId).toBe('B');
+    expect(rows[0].get('target').get('owner')).toBeNull();
   });
 
   it('qualifies a hook-promoted nested required join during association reload', async () => {
@@ -1253,8 +1303,7 @@ describe('association visibility across query phases', () => {
         ],
       });
 
-      expect(rows.map((row) => row.id)).toEqual([1]);
-      expect(rows[0].get('target')).toBeNull();
+      expect(rows).toEqual([]);
     } finally {
       findAll.mockRestore();
     }
@@ -1398,7 +1447,7 @@ describe('association visibility across query phases', () => {
       });
 
       expect(rows.map((row) => row.id)).toEqual([2]);
-      expect(rows[0].get('target').get('owner').tenantId).toBe('B');
+      expect(rows[0].get('target').get('owner')).toBeNull();
     } finally {
       findAll.mockRestore();
     }
@@ -1425,7 +1474,7 @@ describe('association visibility across query phases', () => {
 
     const hydrationOptions = receivedOptions.find((options) => options.include?.length === 0);
     expect(hydrationOptions).toBeDefined();
-    expect(hydrationOptions.hooks).toBe(false);
+    expect(hydrationOptions.hooks).toBe(true);
     expect(hydrationOptions.where).toBeDefined();
   });
 
@@ -1574,7 +1623,7 @@ describe('association visibility across query phases', () => {
     });
 
     expect(rows.map((row) => row.get('title'))).toEqual(['visible']);
-    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched', 'other']);
+    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched']);
     expect(rows[0].get('comments').every((comment) => comment.get('tenantId') === 'A')).toBe(true);
   });
 

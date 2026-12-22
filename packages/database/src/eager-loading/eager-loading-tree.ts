@@ -273,28 +273,17 @@ function associationBindReferences(node: EagerLoadingNode): Set<string> {
   return references;
 }
 
-function includeBindReferences(includes: IncludeOptions[]): Set<string> {
-  const references = new Set<string>();
-  const visited = new WeakSet<object>();
-  const visitPredicate = (value: unknown) => {
-    if (!value || typeof value !== 'object' || visited.has(value)) return;
-    visited.add(value);
-    if (value.constructor?.name === 'Literal') {
-      for (const match of (value as { val: string }).val.matchAll(/\B\$(\$|\w+)/g)) {
-        if (match[1] !== '$') references.add(match[1]);
-      }
-      return;
+function predicateBindReferences(value: unknown, references = new Set<string>()): Set<string> {
+  if (!value || typeof value !== 'object') return references;
+  if (value.constructor?.name === 'Literal') {
+    for (const match of (value as { val: string }).val.matchAll(/\B\$(\$|\w+)/g)) {
+      if (match[1] !== '$') references.add(match[1]);
     }
-    for (const key of Reflect.ownKeys(value)) visitPredicate((value as Record<PropertyKey, unknown>)[key]);
-  };
-  const visitIncludes = (queryIncludes: IncludeOptions[]) => {
-    for (const include of queryIncludes) {
-      visitPredicate(include.where);
-      visitPredicate(include.through?.where);
-      visitIncludes(lodash.castArray(include.include || []) as IncludeOptions[]);
-    }
-  };
-  visitIncludes(includes);
+    return references;
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    predicateBindReferences((value as Record<PropertyKey, unknown>)[key], references);
+  }
   return references;
 }
 
@@ -532,25 +521,40 @@ function applyRootQueryIncludes(
   includes: Includeable[],
   baselineIncludes: IncludeType[],
 ): void {
+  const mergePredicates = (...predicates: unknown[]) => {
+    const merged: unknown[] = [];
+    for (const predicate of predicates) {
+      if (!predicate || merged.some((current) => containsWhereClause(current, predicate))) continue;
+      merged.push(predicate);
+    }
+    return merged.length > 1 ? { [Op.and]: merged } : merged[0];
+  };
   const queryIncludes = lodash.castArray(includes) as IncludeType[];
   for (const child of node.children) {
     const include = queryIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
-    const baseline = baselineIncludes.find((candidate) => includeAssociationName(candidate) === child.association.as);
+    const matchingBaselines = baselineIncludes.filter(
+      (candidate) => includeAssociationName(candidate) === child.association.as,
+    );
+    const baseline = matchingBaselines[0];
+    const trustedBaseline =
+      matchingBaselines.find((candidate) => !candidate.fromFilter && !candidate.selectionOnly) || undefined;
     if (!include) {
-      if (baseline) {
-        child.where = (child.association as any).scope;
+      if (trustedBaseline) {
+        child.where = mergePredicates(trustedBaseline.where, (child.association as any).scope) as WhereOptions;
         if (child.through) child.through = { ...child.through, where: undefined };
-        child.filterIncludes = applyIncludePolicies(child.filterIncludes, [], baseline.include || [], child.model);
-        applyRootQueryIncludes(child, [], baseline.include || []);
+        child.filterIncludes = applyIncludePolicies(
+          child.filterIncludes,
+          [],
+          trustedBaseline.include || [],
+          child.model,
+        );
+        applyRootQueryIncludes(child, [], trustedBaseline.include || []);
       }
       continue;
     }
 
-    if (!lodash.isEqual(include.where, baseline?.where)) {
-      const scope = (child.association as any).scope;
-      const hasScope = scope && containsWhereClause(include.where, scope);
-      child.where = scope && !hasScope ? { [Op.and]: [include.where || {}, scope] } : include.where || scope;
-    }
+    const scope = (child.association as any).scope;
+    child.where = mergePredicates(trustedBaseline?.where, include.where, scope) as WhereOptions;
     if (!lodash.isEqual(include.through?.where, baseline?.through?.where) && (include.through || child.through)) {
       child.through = {
         ...child.through,
@@ -562,11 +566,11 @@ function applyRootQueryIncludes(
     child.filterIncludes = applyIncludePolicies(
       child.filterIncludes,
       include.include || [],
-      baseline?.include || [],
+      trustedBaseline?.include || [],
       child.model,
       child,
     );
-    applyRootQueryIncludes(child, lodash.castArray(include.include || []), baseline?.include || []);
+    applyRootQueryIncludes(child, lodash.castArray(include.include || []), trustedBaseline?.include || []);
   }
 }
 
@@ -786,7 +790,9 @@ export class EagerLoadingTree {
         // includeForFilter + includeForSort
         const includeForAll = mergeInclude(includeForFilter, includeForSort);
 
-        const belongsToAssociationsOnly = isBelongsToAssociationOnly(includeForAll, node.model);
+        const belongsToAssociationsOnly =
+          isBelongsToAssociationOnly(includeForAll, node.model) &&
+          !includeForFilter.some((include) => include.include?.length);
 
         if (belongsToAssociationsOnly) {
           const eligibilityQueryCapture = new RootEligibilityQueryCapture();
@@ -813,7 +819,7 @@ export class EagerLoadingTree {
           const group = [`${node.model.name}.${primaryKeyField}`].concat(groupForSort);
           const eligibilityQueryCapture = new RootEligibilityQueryCapture();
           // find all ids
-          const ids = (
+          let ids = (
             await node.model.findAll({
               ...this.rootQueryOptions,
               [ROOT_ELIGIBILITY_QUERY_CAPTURE]: eligibilityQueryCapture,
@@ -832,6 +838,45 @@ export class EagerLoadingTree {
             throw new Error('Root eligibility query was not captured after finder hooks');
           }
           this.rootEligibilityQuery = eligibilityQuery;
+          const capturedIncludes = eligibilityQuery.include || [];
+          const policyChanged = includeForFilter.some((baselineInclude) => {
+            const captured = capturedIncludes.find(
+              (include) => includeAssociationName(include as IncludeType) === includeAssociationName(baselineInclude),
+            );
+            return Boolean(captured && !lodash.isEqual(captured.where, baselineInclude.where));
+          });
+          if (includeForFilter.length && policyChanged) {
+            const policyReferences = predicateBindReferences(this.rootQueryOptions.where);
+            for (const include of includeForFilter) {
+              predicateBindReferences(include.where, policyReferences);
+              predicateBindReferences(include.through?.where, policyReferences);
+            }
+            const policyBind = Array.isArray(this.rootQueryOptions.bind)
+              ? policyReferences.size
+                ? this.rootQueryOptions.bind
+                : undefined
+              : this.rootQueryOptions.bind && lodash.pick(this.rootQueryOptions.bind, [...policyReferences]);
+            const policyRows = await node.model.findAll({
+              ...lodash.omit(this.rootQueryOptions, [
+                'include',
+                'limit',
+                'offset',
+                'order',
+                'attributes',
+                'group',
+                'having',
+              ]),
+              attributes: [primaryKey],
+              include: includeForFilter,
+              where: this.rootQueryOptions.where,
+              ...(policyBind === undefined ? {} : { bind: policyBind }),
+              distinct: true,
+              hooks: false,
+              transaction,
+            } as any);
+            const allowed = new Set(policyRows.map((row) => String(row.get(primaryKey))));
+            ids = ids.filter((item) => allowed.has(String(item.pk)));
+          }
           if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
 
           const rootEligibility = isolateQueryParameters(node.model, eligibilityQuery, 'tego_root');
@@ -963,18 +1008,24 @@ export class EagerLoadingTree {
             const hydrationProjectionOptions = isolateProjectionBinds(model, finalProjection, preparedHookOptions.bind);
             // A grouped projection must retain the joins that define its input
             // rows, including joins not named directly by an aggregate expression.
-            const hydrationIncludes = preparedHookOptions.group
+            const requestedHydrationIncludes = preparedHookOptions.group
               ? preparedHookOptions.include || []
               : projectionIncludes(
                   hydrationProjection,
                   lodash.castArray(preparedHookOptions.include || []) as IncludeType[],
                 );
-            const hydrationIncludeBind =
-              preparedHookOptions.bind && !Array.isArray(preparedHookOptions.bind)
-                ? lodash.pick(preparedHookOptions.bind, [...includeBindReferences(hydrationIncludes)])
-                : {};
+            const hydrationIncludesOptions = isolateProjectionBinds(
+              model,
+              requestedHydrationIncludes,
+              preparedHookOptions.bind,
+            );
+            const hydrationIncludes = hydrationIncludesOptions.attributes as IncludeOptions[];
+            const hydrationGroupOptions = preparedHookOptions.group
+              ? isolateProjectionBinds(model, preparedHookOptions.group, preparedHookOptions.bind)
+              : undefined;
             const hydrationBind = {
-              ...hydrationIncludeBind,
+              ...hydrationIncludesOptions.bind,
+              ...(hydrationGroupOptions?.bind || {}),
               ...rootEligibility.bind,
               ...hydrationEligibility.bind,
               ...hydrationProjectionOptions.bind,
@@ -984,9 +1035,7 @@ export class EagerLoadingTree {
               ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
               transaction,
               include: hydrationIncludes,
-              ...(preparedHookOptions.group === undefined
-                ? {}
-                : { group: lodash.cloneDeep(preparedHookOptions.group) }),
+              ...(hydrationGroupOptions ? { group: hydrationGroupOptions.attributes } : {}),
               attributes: hydrationProjectionOptions.attributes,
               where: {
                 [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
@@ -999,7 +1048,7 @@ export class EagerLoadingTree {
             };
             // Hooks observe the effective hydration plan, even when SQL-only
             // pruning avoids materializing joins used solely for sorting.
-            afterFindOptions = { ...hydrationOptions, include: preparedHookOptions.include || [] };
+            afterFindOptions = { ...hydrationOptions, hooks: true, include: preparedHookOptions.include || [] };
           }
           instances = await node.model.findAll(hydrationOptions);
           if (this.rootQueryOptions?.hooks !== false) {
