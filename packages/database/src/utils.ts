@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import lodash from 'lodash';
 import { QueryTypes } from 'sequelize';
+import { AbstractQuery } from 'sequelize/lib/dialects/abstract/query';
 
 import Database from './database';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './eager-loading/positional-replacements';
@@ -159,6 +160,39 @@ export function patchSequelizeQueryInterface(db: Database) {
     }
     if (positionalReplacements instanceof PositionalReplacements) queryOptions.replacements = resolved.replacements;
     delete queryOptions[ROOT_ELIGIBILITY_QUERY_CAPTURE];
+    // ID selection can omit parameters used only by the response projection.
+    // Keep the full values in the capture, but bind only this statement's references.
+    if (queryOptions.bind && !Array.isArray(queryOptions.bind)) {
+      const usedBinds = new Set<string>();
+      AbstractQuery.formatBindParameters(
+        resolved.sql,
+        queryOptions.bind,
+        this.sequelize.dialect.name,
+        (match, key, values) => {
+          if (values[key] === undefined) return undefined;
+          usedBinds.add(key);
+          return match;
+        },
+        { skipUnescape: true, skipValueReplace: true },
+      );
+      queryOptions.bind = lodash.pick(queryOptions.bind, [...usedBinds]);
+    } else if (Array.isArray(queryOptions.bind)) {
+      // Name the original slots so omitting $1 cannot renumber a retained $2.
+      const statementBinds: Record<string, unknown> = {};
+      [resolved.sql] = AbstractQuery.formatBindParameters(
+        resolved.sql,
+        queryOptions.bind,
+        this.sequelize.dialect.name,
+        (_match, key, values) => {
+          if (values[key] === undefined) return undefined;
+          const name = `tego_bind_${key}`;
+          statementBinds[name] = values[key];
+          return `$${name}`;
+        },
+        { skipUnescape: true, skipValueReplace: false },
+      );
+      queryOptions.bind = statementBinds;
+    }
     return this.sequelize.query(resolved.sql, queryOptions);
   };
 

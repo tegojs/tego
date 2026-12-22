@@ -43,7 +43,6 @@ export class PositionalReplacements {
   normalize<T extends object>(options: T, replay = false): T {
     const active = new WeakMap<object, unknown>();
     const replayedNames = new Set<string>();
-    const replayIndices = new Map<string, number>();
     const clone = (value: unknown, path: string[]): unknown => {
       if (value && typeof value === 'object') {
         if (active.has(value)) return active.get(value);
@@ -73,9 +72,7 @@ export class PositionalReplacements {
             (predicate) =>
               predicate.sql === value.val && !predicate.names.split(',').some((name) => replayedNames.has(name)),
           );
-          const index = replayIndices.get(value.val) || 0;
-          original = candidates[index];
-          if (original) replayIndices.set(value.val, index + 1);
+          original = candidates[0];
         }
         if (replay && original?.sql === value.val) {
           // A re-run finder hook can create a fresh Literal at the same query

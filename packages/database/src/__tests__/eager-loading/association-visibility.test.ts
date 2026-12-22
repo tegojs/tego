@@ -2,6 +2,7 @@ import Database, { mockDatabase } from '@tachybase/database';
 
 import { HasOne, Op, Sequelize, type BelongsTo, type BelongsToMany, type IncludeOptions } from 'sequelize';
 
+import { PositionalReplacements } from '../../eager-loading/positional-replacements';
 import type { BelongsToManyRepository } from '../../relation-repository/belongs-to-many-repository';
 
 describe('association visibility across query phases', () => {
@@ -330,6 +331,125 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([3]);
     expect(rows[0].get('target').id).toBe(3);
+  });
+
+  it('keeps hook-narrowed root projection on the final hydration read', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFindAfterOptions', 'narrow-hydrated-projection', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.attributes = ['id'];
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('name')).toBeUndefined();
+  });
+
+  it('projects a mapped primary key for narrowed hydration eligibility hooks', async () => {
+    const { sources, visibilityNotes } = await setup(true);
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFindAfterOptions', 'narrow-mapped-hydration-projection', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.attributes = ['name'];
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+  });
+
+  it.each([
+    ['replacements', true],
+    ['bind', true],
+    ['positional', true],
+    ['arrayBind', true],
+    ['replacements', false],
+    ['bind', false],
+    ['positional', false],
+    ['arrayBind', false],
+  ] as const)('forwards %s used only by a root hydration attribute with hooks=%s', async (parameterKind, hooks) => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    const placeholder =
+      parameterKind === 'bind'
+        ? '$projection'
+        : parameterKind === 'arrayBind'
+          ? '$1'
+          : parameterKind === 'positional'
+            ? '?'
+            : ':projection';
+    const parameters =
+      parameterKind === 'positional'
+        ? { replacements: ['projection-value'] }
+        : parameterKind === 'arrayBind'
+          ? { bind: ['projection-value', 0], where: Sequelize.literal('"sources"."id" > $2') }
+          : { [parameterKind]: { projection: 'projection-value' } };
+    const queryOptions: any = { ...parameters, hooks };
+    const originalQuery = db.sequelize.query.bind(db.sequelize);
+    const projectedValues: unknown[][] = [];
+    const query = vi.spyOn(db.sequelize, 'query').mockImplementation(async (sql: any, options: any) => {
+      const result = await originalQuery(sql, options);
+      if (typeof sql === 'string' && options?.model === sources.model && / AS ["`]name["`]/.test(sql)) {
+        projectedValues.push((result as any[]).map((row) => row.get('name')));
+      }
+      return result;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        attributes: ['id', [Sequelize.literal(placeholder), 'name']],
+        appends: ['target'],
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        ...queryOptions,
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(projectedValues).toEqual([['projection-value']]);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it('replays repeated positional literals with each original slot exactly once', () => {
+    const plan = new PositionalReplacements(db.sequelize.dialect);
+    const rootOptions = plan.normalize({
+      where: { [Op.and]: [Sequelize.literal('"sources"."id" > ?'), Sequelize.literal('"sources"."id" > ?')] },
+    });
+    const rootPredicates = rootOptions.where[Op.and] as ReturnType<typeof Sequelize.literal>[];
+    const rootQuery = plan.resolve(
+      `SELECT 1 WHERE ${rootPredicates.map((predicate) => predicate.val).join(' AND ')}`,
+      [0, 0],
+    );
+    expect(Object.values(rootQuery.replacements)).toEqual([0, 0]);
+
+    const hydrationOptions = plan.normalize(
+      { where: { [Op.or]: [Sequelize.literal('"sources"."id" > ?'), Sequelize.literal('"sources"."id" > ?')] } },
+      true,
+    );
+    const hydrationPredicates = hydrationOptions.where[Op.or] as ReturnType<typeof Sequelize.literal>[];
+    const hydrationQuery = plan.resolve(
+      `SELECT 1 WHERE ${hydrationPredicates.map((predicate) => predicate.val).join(' AND ')}`,
+      [0, 1],
+    );
+    const hydrationValues = hydrationPredicates.map((predicate) => {
+      const [, name] = String(predicate.val).match(/:(tego_[a-z\d_]+)\s/i) || [];
+      return hydrationQuery.replacements[name];
+    });
+
+    expect(hydrationValues).toEqual([0, 1]);
   });
 
   it('preserves the selected root order without hydrating association sort joins', async () => {

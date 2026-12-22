@@ -438,6 +438,19 @@ function isolateQueryParameters(model: ModelStatic<any>, query: CapturedRootElig
   return { sql: sql.replace(/;\s*$/, ''), bind };
 }
 
+function isolateProjectionBinds(model: ModelStatic<any>, attributes: unknown, sourceBind: unknown) {
+  const bind: Record<string, unknown> = {};
+  const projection = lodash.cloneDeepWith(attributes, (value) => {
+    if (sourceBind !== undefined && value instanceof Utils.Literal && typeof value.val === 'string') {
+      const isolated = isolateQueryParameters(model, { sql: value.val, bind: sourceBind }, 'tego_projection');
+      Object.assign(bind, isolated.bind);
+      return literal(isolated.sql);
+    }
+    return undefined;
+  });
+  return { attributes: projection, bind };
+}
+
 function applyRootQueryIncludes(
   node: EagerLoadingNode,
   includes: Includeable[],
@@ -747,12 +760,21 @@ export class EagerLoadingTree {
 
           const rootEligibility = isolateQueryParameters(node.model, eligibilityQuery, 'tego_root');
           const selectedKeys = { [primaryKey]: ids.map((i) => i.pk) };
+          const projection = isolateProjectionBinds(node.model, node.attributes, eligibilityQuery.bind);
           const findOptions: any = {
             where: {
               [Op.and]: [selectedKeys, { [primaryKey]: { [Op.in]: literal(`(${rootEligibility.sql})`) } }],
             },
-            attributes: node.attributes,
-            ...(Object.keys(rootEligibility.bind).length ? { bind: rootEligibility.bind } : {}),
+            attributes: projection.attributes,
+            ...(eligibilityQuery.sourceReplacements === undefined
+              ? {}
+              : { replacements: lodash.cloneDeep(eligibilityQuery.sourceReplacements) }),
+            ...(Object.keys({ ...rootEligibility.bind, ...projection.bind }).length
+              ? { bind: { ...rootEligibility.bind, ...projection.bind } }
+              : {}),
+            ...(this.rootQueryOptions[POSITIONAL_REPLACEMENTS] instanceof PositionalReplacements
+              ? { [POSITIONAL_REPLACEMENTS]: this.rootQueryOptions[POSITIONAL_REPLACEMENTS] }
+              : {}),
             // Run finder hooks independently below, then intersect their effective
             // query with the selected keys and captured eligibility at SQL level.
             hooks: false,
@@ -769,6 +791,7 @@ export class EagerLoadingTree {
             const hookOptions: any = lodash.cloneDeep(hydrationOptions);
             const model = node.model as any;
             hookOptions.where = lodash.cloneDeep(selectedKeys);
+            hookOptions.attributes = lodash.cloneDeep(node.attributes);
             hookOptions.model = model;
             hookOptions.hooks = true;
             if (this.rootEligibilityQuery?.sourceReplacements !== undefined) {
@@ -804,7 +827,17 @@ export class EagerLoadingTree {
             if (preparedHookOptions.having && !preparedHookOptions.group) {
               preparedHookOptions.group = [`${model.name}.${primaryKeyField}`];
             }
-            const hookSql = generator.selectQuery(model.getTableName(), preparedHookOptions, model);
+            const hydrationProjection = lodash.castArray(preparedHookOptions.attributes).slice();
+            if (
+              !hydrationProjection.some(
+                (attribute) => attribute === primaryKey || (Array.isArray(attribute) && attribute[1] === primaryKey),
+              )
+            ) {
+              hydrationProjection.push(primaryKey);
+            }
+            const hookQueryOptions = { ...preparedHookOptions, attributes: hydrationProjection };
+            Utils.mapFinderOptions(hookQueryOptions, model);
+            const hookSql = generator.selectQuery(model.getTableName(), hookQueryOptions, model);
             const resolvedHookQuery =
               positionalReplacements instanceof PositionalReplacements
                 ? positionalReplacements.resolve(hookSql, preparedHookOptions.replacements)
@@ -817,17 +850,29 @@ export class EagerLoadingTree {
             const alias = generator.quoteIdentifier('_tego_hydration_eligibility');
             const key = generator.quoteIdentifier(primaryKey);
             const hydrationSql = `SELECT ${alias}.${key} FROM (${hydrationEligibility.sql}) AS ${alias}`;
+            const hydrationProjectionOptions = isolateProjectionBinds(
+              model,
+              hydrationProjection,
+              preparedHookOptions.bind,
+            );
+            const hydrationBind = {
+              ...rootEligibility.bind,
+              ...hydrationEligibility.bind,
+              ...hydrationProjectionOptions.bind,
+            };
             hydrationOptions = {
               ...findOptions,
               ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
               transaction,
               include: [],
+              attributes: hydrationProjectionOptions.attributes,
               where: {
                 [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
               },
-              ...(Object.keys(hydrationEligibility.bind).length
-                ? { bind: { ...rootEligibility.bind, ...hydrationEligibility.bind } }
-                : {}),
+              bind: Object.keys(hydrationBind).length ? hydrationBind : undefined,
+              ...(preparedHookOptions.replacements === undefined
+                ? {}
+                : { replacements: preparedHookOptions.replacements }),
               hooks: false,
             };
           }
