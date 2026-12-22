@@ -34,7 +34,7 @@
     "commander": "^15.1.0",
     "compression": "^1.8.2",
     "cron-parser": "^5.10.7",
-    "dayjs": "1.11.13",
+    "dayjs": "1.11.23",
     "decompress": "4.2.1",
     "execa": "^5.1.1",
     "fast-glob": "^3.3.3",

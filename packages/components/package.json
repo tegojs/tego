@@ -23,7 +23,7 @@
     "@tachybase/schema": "workspace:*",
     "antd": "5.22.5",
     "classnames": "^2.5.1",
-    "dayjs": "1.11.13",
+    "dayjs": "1.11.23",
     "prop-types": "^15.8.1",
     "react-modal": "^3.16.3",
     "react-sticky-box": "^1.0.2"
