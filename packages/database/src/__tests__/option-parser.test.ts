@@ -289,6 +289,8 @@ describe('option parser', () => {
           {
             association: 'posts',
             where: { [Op.and]: [{ title: 'visible' }, { title: { [Op.ne]: 'blocked' } }] },
+            filterWhere: { [Op.and]: [{ title: 'visible' }, { title: { [Op.ne]: 'blocked' } }] },
+            expansionWhere: undefined,
             include: [{ association: 'user', where: { name: 'Alice' } }],
           },
         ],

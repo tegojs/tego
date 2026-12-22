@@ -433,6 +433,15 @@ describe('association visibility across query phases', () => {
   it('runs afterFind redaction with the unpaged hydration sort joins', async () => {
     const { sources } = await setup();
     let redacted = 0;
+    const observedTargetTenants: string[] = [];
+    sources.model.addHook('beforeFindAfterOptions', 'load-target-data-for-redaction', (options) => {
+      const targets = (Array.isArray(options.include) ? options.include : []).find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      }) as IncludeOptions | undefined;
+      if (targets) targets.attributes = ['tenantId'];
+    });
     sources.model.addHook('afterFind', 'redact-sorted-hydration', (rows, options) => {
       const includes = (Array.isArray(options.include) ? options.include : []) as IncludeOptions[];
       const hasSortJoin = includes.some((include) =>
@@ -442,8 +451,12 @@ describe('association visibility across query phases', () => {
       );
       if (hasSortJoin && options.limit === undefined) {
         for (const row of rows as any[]) {
-          delete row.dataValues.name;
-          redacted++;
+          const targets = row.get('targets') || [];
+          observedTargetTenants.push(...targets.map((target) => target.get('tenantId')));
+          if (targets.some((target) => target.get('tenantId') === 'A')) {
+            delete row.dataValues.name;
+            redacted++;
+          }
         }
       }
     });
@@ -456,6 +469,7 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([1, 3]);
     expect(redacted).toBe(2);
+    expect(observedTargetTenants).toEqual(expect.arrayContaining(['A', 'B']));
     expect(rows.map((row) => row.get('name'))).toEqual([undefined, undefined]);
     expect(rows.map((row) => row.get('target').id)).toEqual([1, 3]);
   });
@@ -751,6 +765,65 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([1, 3]);
     expect(rows.every((row) => row.get('targets') === undefined)).toBe(true);
+  });
+
+  it('retains sort joins referenced by the root predicate during association policy revalidation', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFindAfterOptions', 'replace-target-policy-for-sort-recheck', (options) => {
+      const targets = (Array.isArray(options.include) ? options.include : []).find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      }) as IncludeOptions | undefined;
+      if (targets) targets.where = { tenantId: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      where: Sequelize.where(Sequelize.col('notes.tenantId'), Op.eq, 'A'),
+      include: [{ association: 'targets', required: true, where: { tenantId: 'A' } }],
+      appends: ['targets'],
+      sort: ['notes.tenantId', 'id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('targets')).toEqual([]);
+  });
+
+  it('collects nested include binds during association policy revalidation', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'replace-target-policy-with-nested-bind', (options) => {
+      const targets = (Array.isArray(options.include) ? options.include : []).find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      }) as IncludeOptions | undefined;
+      if (targets) targets.where = { tenantId: 'B' };
+    });
+
+    const rows = await sources.repository.find({
+      include: [
+        {
+          association: 'targets',
+          required: true,
+          include: [
+            {
+              association: 'owner',
+              required: true,
+              where: Sequelize.literal('"targets->owner"."tenantId" = $cutoff'),
+            },
+          ],
+        },
+      ],
+      bind: { cutoff: 'A' },
+      appends: ['targets', 'targets.owner'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[2], [2]]);
+    expect(rows.map((row) => row.get('targets')[0].get('owner').id)).toEqual([1, 1]);
   });
 
   it.each([
@@ -1612,6 +1685,16 @@ describe('association visibility across query phases', () => {
       ],
     });
     const commentsAssociation = posts.model.associations.comments;
+    posts.model.addHook('beforeFindAfterOptions', 'add-root-only-filter-condition', (options) => {
+      const include = (Array.isArray(options.include) ? options.include : []).find((candidate) => {
+        if (!candidate || typeof candidate !== 'object' || !('association' in candidate)) return false;
+        const association = (candidate as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'comments' : association.as === 'comments';
+      }) as IncludeOptions | undefined;
+      if (include) {
+        include.where = { [Op.and]: [include.where, { postId: { [Op.gt]: 0 } }] };
+      }
+    });
 
     const rows = await posts.repository.find({
       appends: ['comments'],
@@ -1623,7 +1706,7 @@ describe('association visibility across query phases', () => {
     });
 
     expect(rows.map((row) => row.get('title'))).toEqual(['visible']);
-    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched']);
+    expect(rows[0].get('comments').map((comment) => comment.get('content'))).toEqual(['matched', 'other']);
     expect(rows[0].get('comments').every((comment) => comment.get('tenantId') === 'A')).toBe(true);
   });
 

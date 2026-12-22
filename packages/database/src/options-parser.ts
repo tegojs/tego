@@ -29,6 +29,8 @@ type IncludeOptionsWithPolicy = IncludeOptions & {
   fromFilter?: boolean;
   filterWhere?: WhereOptions;
   selectionOnly?: boolean;
+  /** Preserve caller visibility separately from root-filter predicates. */
+  expansionWhere?: WhereOptions;
   options?: object;
 };
 
@@ -203,9 +205,17 @@ export class OptionsParser {
 
       const { filterWhere, fromFilter, selectionOnly, ...options } = include as IncludeOptionsWithPolicy;
       const where = mergeWhereOptions(options.where, filterWhere);
+      const hasFilterPredicate = fromFilter || filterWhere !== undefined;
 
       return {
         ...options,
+        // Filter-derived predicates select roots; only the explicit where scopes expansion.
+        ...(hasFilterPredicate
+          ? {
+              filterWhere: fromFilter ? where : filterWhere,
+              expansionWhere: fromFilter ? undefined : options.where,
+            }
+          : {}),
         ...(where === undefined ? {} : { where }),
         ...(options.include ? { include: OptionsParser.toRootQueryIncludes(options.include) } : {}),
       };

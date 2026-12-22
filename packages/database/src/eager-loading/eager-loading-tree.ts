@@ -33,6 +33,8 @@ type IncludeType = {
   association: Association | string;
   include?: IncludeType[];
   filterWhere?: WhereOptions;
+  /** Caller visibility predicate retained separately from root filter conditions. */
+  expansionWhere?: WhereOptions;
   fromFilter?: boolean;
   selectionOnly?: boolean;
   [key: string]: any;
@@ -287,6 +289,15 @@ function predicateBindReferences(value: unknown, references = new Set<string>())
   return references;
 }
 
+function includePredicateBindReferences(includes: IncludeType[], references = new Set<string>()): Set<string> {
+  for (const include of includes) {
+    predicateBindReferences(include.where, references);
+    predicateBindReferences(include.through?.where, references);
+    includePredicateBindReferences(lodash.castArray(include.include || []) as IncludeType[], references);
+  }
+  return references;
+}
+
 function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): WhereOptions | undefined {
   assertNoParentAliasPredicate(node, node.where, rootAlias);
   if (!node.where || associationAliasPath(node) === node.model.name || !predicateNeedsQueryAlias(node.where)) {
@@ -428,6 +439,23 @@ function containsWhereClause(where: unknown, clause: unknown, visited = new Weak
   return Array.isArray(and) && and.some((condition) => containsWhereClause(condition, clause, visited));
 }
 
+function removeWhereConjunct(
+  where: WhereOptions | undefined,
+  clause: WhereOptions | undefined,
+): WhereOptions | undefined {
+  if (where === undefined || clause === undefined) return where;
+  if (lodash.isEqual(where, clause)) return undefined;
+  if (!where || typeof where !== 'object') return where;
+
+  const and = (where as Record<PropertyKey, unknown>)[Op.and];
+  if (!Array.isArray(and)) return where;
+  const remaining = and
+    .map((condition) => removeWhereConjunct(condition as WhereOptions, clause))
+    .filter((condition): condition is WhereOptions => condition !== undefined);
+  if (!remaining.length) return undefined;
+  return { ...(where as object), [Op.and]: remaining } as WhereOptions;
+}
+
 function isolateQueryParameters(model: ModelStatic<any>, query: CapturedRootEligibilityQuery, prefix: string) {
   const dialect = (model.sequelize as any).dialect;
   const bind: Record<string, unknown> = {};
@@ -503,14 +531,24 @@ function projectionIncludes(attributes: unknown[], includes: IncludeType[], pare
 
     const path = parentPath ? `${parentPath}->${name}` : name;
     const aliases = includeProjectionAliases(include, parentPath);
-    if (!attributes.some((attribute) => findParentAliasReference(attribute, aliases))) return [];
+    const projectedAttributes = include.attributes;
+    const hasJoinedValues = !Array.isArray(projectedAttributes) || projectedAttributes.length > 0;
+    const nestedIncludes = projectionIncludes(
+      attributes,
+      lodash.castArray(include.include || []) as IncludeType[],
+      path,
+    );
+    if (
+      !hasJoinedValues &&
+      !nestedIncludes.length &&
+      !attributes.some((attribute) => findParentAliasReference(attribute, aliases))
+    )
+      return [];
 
     return [
       {
         ...include,
-        ...(include.include
-          ? { include: projectionIncludes(attributes, lodash.castArray(include.include) as IncludeType[], path) }
-          : {}),
+        ...(include.include ? { include: nestedIncludes } : {}),
       } as IncludeOptions,
     ];
   });
@@ -537,24 +575,35 @@ function applyRootQueryIncludes(
     );
     const baseline = matchingBaselines[0];
     const trustedBaseline =
-      matchingBaselines.find((candidate) => !candidate.fromFilter && !candidate.selectionOnly) || undefined;
+      matchingBaselines.find((candidate) =>
+        Object.hasOwn(candidate, 'expansionWhere')
+          ? candidate.expansionWhere !== undefined
+          : !candidate.fromFilter && !candidate.selectionOnly,
+      ) || undefined;
+    const trustedWhere = trustedBaseline
+      ? Object.hasOwn(trustedBaseline, 'expansionWhere')
+        ? trustedBaseline.expansionWhere
+        : trustedBaseline.where
+      : undefined;
     if (!include) {
-      if (trustedBaseline) {
-        child.where = mergePredicates(trustedBaseline.where, (child.association as any).scope) as WhereOptions;
+      if (trustedBaseline || (baseline && Object.hasOwn(baseline, 'expansionWhere'))) {
+        const nestedBaseline = trustedBaseline?.include || baseline?.include || [];
+        child.where = mergePredicates(trustedWhere, (child.association as any).scope) as WhereOptions;
         if (child.through) child.through = { ...child.through, where: undefined };
-        child.filterIncludes = applyIncludePolicies(
-          child.filterIncludes,
-          [],
-          trustedBaseline.include || [],
-          child.model,
-        );
-        applyRootQueryIncludes(child, [], trustedBaseline.include || []);
+        child.filterIncludes = applyIncludePolicies(child.filterIncludes, [], nestedBaseline, child.model);
+        applyRootQueryIncludes(child, [], nestedBaseline);
       }
       continue;
     }
 
     const scope = (child.association as any).scope;
-    child.where = mergePredicates(trustedBaseline?.where, include.where, scope) as WhereOptions;
+    const expansionWhere =
+      baseline && Object.hasOwn(baseline, 'expansionWhere')
+        ? lodash.isEqual(include.where, baseline.where)
+          ? baseline.expansionWhere
+          : mergePredicates(baseline.expansionWhere, removeWhereConjunct(include.where, baseline.filterWhere))
+        : include.where;
+    child.where = mergePredicates(trustedWhere, expansionWhere, scope) as WhereOptions;
     if (!lodash.isEqual(include.through?.where, baseline?.through?.where) && (include.through || child.through)) {
       child.through = {
         ...child.through,
@@ -804,9 +853,9 @@ export class EagerLoadingTree {
             include: includeForAll,
             transaction,
           });
-          if (eligibilityQueryCapture.query?.include) {
+          if (eligibilityQueryCapture.query) {
             this.rootEligibilityQuery = eligibilityQueryCapture.query;
-            applyRootQueryIncludes(node, eligibilityQueryCapture.query.include, includeForAll);
+            applyRootQueryIncludes(node, eligibilityQueryCapture.query.include || [], includeForAll);
           }
         } else {
           const primaryKey = node.model.primaryKeyAttribute;
@@ -846,11 +895,10 @@ export class EagerLoadingTree {
             return Boolean(captured && !lodash.isEqual(captured.where, baselineInclude.where));
           });
           if (includeForFilter.length && policyChanged) {
-            const policyReferences = predicateBindReferences(this.rootQueryOptions.where);
-            for (const include of includeForFilter) {
-              predicateBindReferences(include.where, policyReferences);
-              predicateBindReferences(include.through?.where, policyReferences);
-            }
+            const policyReferences = includePredicateBindReferences(
+              includeForAll,
+              predicateBindReferences(this.rootQueryOptions.where),
+            );
             const policyBind = Array.isArray(this.rootQueryOptions.bind)
               ? policyReferences.size
                 ? this.rootQueryOptions.bind
@@ -867,7 +915,7 @@ export class EagerLoadingTree {
                 'having',
               ]),
               attributes: [primaryKey],
-              include: includeForFilter,
+              include: eligibilityIncludes(includeForAll),
               where: this.rootQueryOptions.where,
               ...(policyBind === undefined ? {} : { bind: policyBind }),
               distinct: true,
@@ -877,7 +925,7 @@ export class EagerLoadingTree {
             const allowed = new Set(policyRows.map((row) => String(row.get(primaryKey))));
             ids = ids.filter((item) => allowed.has(String(item.pk)));
           }
-          if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
+          applyRootQueryIncludes(node, eligibilityQuery.include || [], includeForAll);
 
           const rootEligibility = isolateQueryParameters(node.model, eligibilityQuery, 'tego_root');
           const selectedKeys = { [primaryKey]: ids.map((i) => i.pk) };
