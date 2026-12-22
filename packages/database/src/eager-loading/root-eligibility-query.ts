@@ -1,11 +1,14 @@
 import type { IncludeOptions } from 'sequelize';
 
+import type { PositionalReplacements } from './positional-replacements';
+
 export const ROOT_ELIGIBILITY_QUERY_CAPTURE = Symbol('rootEligibilityQueryCapture');
 
 export interface CapturedRootEligibilityQuery {
   sql: string;
   replacements?: unknown;
   sourceReplacements?: unknown;
+  positionalReplacements?: PositionalReplacements;
   bind?: unknown;
   include?: IncludeOptions[];
 }

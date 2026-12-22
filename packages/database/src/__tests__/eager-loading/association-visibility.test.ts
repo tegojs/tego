@@ -606,41 +606,51 @@ describe('association visibility across query phases', () => {
     expect(rows[0].dataValues).not.toHaveProperty('code');
   });
 
-  it('keeps hook-added join columns available to final hydration projection', async () => {
-    const { sources, visibilityNotes } = await setup();
-    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
-    sources.model.addHook('beforeFind', 'project-hook-join-column', (options) => {
-      if (
-        options.limit === undefined &&
-        (!options.include || (Array.isArray(options.include) && options.include.length === 0))
-      ) {
-        options.include = [
-          {
-            association: 'target',
-            required: true,
-            attributes: [],
-            where: Sequelize.literal('"target"."tenantId" = $projectionTenant'),
-          },
-        ];
-        options.bind = { ...(options.bind || {}), projectionTenant: 'A' };
-        options.attributes = [
-          ...(Array.isArray(options.attributes) ? options.attributes : []),
-          [Sequelize.col('target.tenantId'), 'hookTenant'],
-        ];
-      }
-    });
+  it.each(['column', 'literal', 'function'])(
+    'keeps hook-added join columns available to final hydration %s projection',
+    async (projectionKind) => {
+      const { sources, visibilityNotes } = await setup();
+      await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+      sources.model.addHook('beforeFind', 'project-hook-join-column', (options) => {
+        if (
+          options.limit === undefined &&
+          (!options.include || (Array.isArray(options.include) && options.include.length === 0))
+        ) {
+          options.include = [
+            {
+              association: 'target',
+              required: true,
+              attributes: [],
+              where: Sequelize.literal('"target"."tenantId" = $projectionTenant'),
+            },
+          ];
+          options.bind = { ...(options.bind || {}), projectionTenant: 'A' };
+          options.attributes = [
+            ...(Array.isArray(options.attributes) ? options.attributes : []),
+            [
+              projectionKind === 'column'
+                ? Sequelize.col('target.tenantId')
+                : Sequelize.literal(
+                    projectionKind === 'literal' ? '"target"."tenantId"' : 'COALESCE("target"."tenantId", \'\')',
+                  ),
+              'hookTenant',
+            ],
+          ];
+        }
+      });
 
-    const rows = await sources.repository.find({
-      appends: ['target'],
-      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
-      sort: ['id'],
-      limit: 1,
-    });
+      const rows = await sources.repository.find({
+        appends: ['target'],
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+        limit: 1,
+      });
 
-    expect(rows.map((row) => row.id)).toEqual([1]);
-    expect(rows[0].get('target').id).toBe(1);
-    expect(rows[0].get('hookTenant')).toBe('A');
-  });
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(rows[0].get('target').id).toBe(1);
+      expect(rows[0].get('hookTenant')).toBe('A');
+    },
+  );
 
   it('projects a mapped primary key for narrowed hydration eligibility hooks', async () => {
     const { sources, visibilityNotes } = await setup(true);
@@ -1031,7 +1041,7 @@ describe('association visibility across query phases', () => {
     expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
   });
 
-  it('preserves hook-added positional values when reloading later associations', async () => {
+  it.each([false, true])('preserves hook-added positional values with a hook-supplied array: %s', async (hookArray) => {
     const { sources, visibilityNotes, visibilityLabels } = await setup();
     await visibilityNotes.model.bulkCreate([
       { id: 1, tenantId: 'A', sourceId: 1 },
@@ -1042,6 +1052,7 @@ describe('association visibility across query phases', () => {
       { id: 2, tenantId: 'B', sourceId: 1 },
     ]);
     sources.model.addHook('beforeFindAfterOptions', 'add-positional-association-policies', (options) => {
+      if (hookArray) options.replacements = ['A', 'B'];
       const includes = Array.isArray(options.include) ? options.include : [];
       for (const associationName of ['notes', 'labels'] as const) {
         const include = includes.find((candidate) => {
@@ -1058,7 +1069,7 @@ describe('association visibility across query phases', () => {
         { association: 'notes', required: true, where: { tenantId: 'A' } },
         { association: 'labels', required: true, where: { tenantId: 'B' } },
       ],
-      replacements: ['A', 'B'],
+      ...(hookArray ? {} : { replacements: ['A', 'B'] }),
       appends: ['notes', 'labels'],
       sort: ['id'],
     });

@@ -92,8 +92,16 @@ export function patchSequelizeQueryInterface(db: Database) {
   const queryInterface = db.sequelize.getQueryInterface();
   const select = queryInterface.select;
   queryInterface.select = async function (model, tableName, options) {
-    const positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
+    let positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
     const queryCapture = options?.[ROOT_ELIGIBILITY_QUERY_CAPTURE];
+    if (
+      !(positionalReplacements instanceof PositionalReplacements) &&
+      queryCapture instanceof RootEligibilityQueryCapture &&
+      Array.isArray(options.replacements)
+    ) {
+      // Finder hooks can introduce the first positional array after tree planning.
+      positionalReplacements = new PositionalReplacements(this.sequelize.dialect);
+    }
     if (
       !(positionalReplacements instanceof PositionalReplacements) &&
       !(queryCapture instanceof RootEligibilityQueryCapture)
@@ -154,6 +162,7 @@ export function patchSequelizeQueryInterface(db: Database) {
         sql: resolvedEligibility.sql.replace(/;\s*$/, ''),
         replacements: resolvedEligibility.replacements,
         sourceReplacements: queryOptions.replacements,
+        positionalReplacements,
         bind: queryOptions.bind,
         include: snapshotIncludes(queryOptions.include || []),
       };

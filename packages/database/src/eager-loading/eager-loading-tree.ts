@@ -527,6 +527,26 @@ function includeProjectionAliases(include: IncludeType, parentPath = ''): string
   return aliases;
 }
 
+function projectionLiteralReferencesAlias(value: unknown, aliases: string[], visited = new WeakSet<object>()): boolean {
+  if (!value || typeof value !== 'object' || visited.has(value)) return false;
+  visited.add(value);
+  if (value instanceof Utils.Literal && typeof value.val === 'string') {
+    const identifier = String.raw`(?:"(?:[^"]|"")*"|\x60(?:[^\x60]|\x60\x60)*\x60|\[(?:[^\]]|\]\])*\]|[a-zA-Z_$][\w$]*)`;
+    // Skip SQL strings and comments; retain qualified identifiers inside functions.
+    const references = new RegExp(
+      String.raw`'(?:''|\\.|[^'\\])*'|--[^\r\n]*|/\*[\s\S]*?\*/|(${identifier}(?:\s*\.\s*${identifier})+)`,
+      'g',
+    );
+    for (const match of value.val.matchAll(references)) {
+      if (match[1] && findAliasInQualifiedIdentifier(match[1], aliases, false, true)) return true;
+    }
+    return false;
+  }
+  return Reflect.ownKeys(value).some((key) =>
+    projectionLiteralReferencesAlias((value as Record<PropertyKey, unknown>)[key], aliases, visited),
+  );
+}
+
 function projectionIncludes(attributes: unknown[], includes: IncludeType[], parentPath = ''): IncludeOptions[] {
   return includes.flatMap((include) => {
     const association = typeof include.association === 'string' ? undefined : include.association;
@@ -545,7 +565,10 @@ function projectionIncludes(attributes: unknown[], includes: IncludeType[], pare
     if (
       !hasJoinedValues &&
       !nestedIncludes.length &&
-      !attributes.some((attribute) => findParentAliasReference(attribute, aliases))
+      !attributes.some(
+        (attribute) =>
+          findParentAliasReference(attribute, aliases) || projectionLiteralReferencesAlias(attribute, aliases),
+      )
     )
       return [];
 
@@ -859,6 +882,12 @@ export class EagerLoadingTree {
           });
           if (eligibilityQueryCapture.query) {
             this.rootEligibilityQuery = eligibilityQueryCapture.query;
+            if (this.rootEligibilityQuery.positionalReplacements) {
+              this.rootQueryOptions = {
+                ...this.rootQueryOptions,
+                [POSITIONAL_REPLACEMENTS]: this.rootEligibilityQuery.positionalReplacements,
+              };
+            }
             applyRootQueryIncludes(node, eligibilityQueryCapture.query.include || [], includeForAll);
           }
         } else {
@@ -928,6 +957,12 @@ export class EagerLoadingTree {
             } as any);
             const allowed = new Set(policyRows.map((row) => String(row.get(primaryKey))));
             ids = ids.filter((item) => allowed.has(String(item.pk)));
+          }
+          if (eligibilityQuery.positionalReplacements) {
+            this.rootQueryOptions = {
+              ...this.rootQueryOptions,
+              [POSITIONAL_REPLACEMENTS]: eligibilityQuery.positionalReplacements,
+            };
           }
           applyRootQueryIncludes(node, eligibilityQuery.include || [], includeForAll);
 
