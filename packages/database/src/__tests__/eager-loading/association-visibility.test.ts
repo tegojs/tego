@@ -619,6 +619,30 @@ describe('association visibility across query phases', () => {
     expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[3], [], [3]]);
   });
 
+  it('keeps optional reload slots after a finder hook adds a root placeholder', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'add-root-positional-policy', (options) => {
+      options.where = { [Op.and]: [options.where || {}, Sequelize.literal('"sources"."id" > ?')] };
+    });
+
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
+      include: [
+        {
+          association: 'targets',
+          required: false,
+          through: { where: Sequelize.literal('"targets->links"."targetId" = ?') },
+        },
+      ],
+      replacements: [0, 0, 3],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2, 3]);
+    expect(rows.map((row) => row.get('targets').map((target) => target.id))).toEqual([[3], [], [3]]);
+  });
+
   it.each([false, true])(
     'binds raw positional predicates added by finder hooks with planned parameters: %s',
     async (mixed) => {
@@ -664,6 +688,25 @@ describe('association visibility across query phases', () => {
     });
 
     expect(rows.map((row) => row.id)).toEqual([3]);
+  });
+
+  it('replays hook slots when the existing hydration where changes the predicate path', async () => {
+    const { sources } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'wrap-existing-root-where', (options) => {
+      const predicate = Sequelize.literal('"sources"."id" > ?');
+      options.where =
+        options.where && Reflect.ownKeys(options.where).length ? { [Op.and]: [options.where, predicate] } : predicate;
+    });
+
+    const rows = await sources.repository.find({
+      include: [{ association: 'targets', required: true, where: Sequelize.literal('"targets"."tenantId" = ?') }],
+      replacements: ['A', 1],
+      appends: ['targets'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 3]);
   });
 
   it('keeps relation membership mandatory when a policy uses the pivot alias', async () => {
@@ -820,6 +863,157 @@ describe('association visibility across query phases', () => {
     expect(rows.map((row) => row.id)).toEqual([1]);
     expect(rows[0].get('target').get('owner').tenantId).toBe('B');
   });
+
+  it('qualifies a hook-promoted nested required join during association reload', async () => {
+    const { sources, targets } = await setup();
+    sources.model.addHook('beforeFindAfterOptions', 'promote-owner-visibility', (options) => {
+      const targetInclude = Array.isArray(options.include)
+        ? options.include.find((include) => {
+            if (!include || typeof include !== 'object' || !('association' in include)) return false;
+            const association = (include as IncludeOptions).association;
+            return typeof association === 'string' ? association === 'target' : association.as === 'target';
+          })
+        : undefined;
+      const ownerInclude = (targetInclude as IncludeOptions | undefined)?.include?.find((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'owner' : association.as === 'owner';
+      }) as IncludeOptions | undefined;
+      if (ownerInclude) {
+        ownerInclude.required = true;
+        ownerInclude.where = Sequelize.literal(`"target->owner"."tenantId" = 'B'`);
+      }
+    });
+    const originalFindAll = sources.model.findAll.bind(sources.model);
+    let afterRootQuery = true;
+    const findAll = vi.spyOn(sources.model, 'findAll').mockImplementation(async (options) => {
+      const rows = await originalFindAll(options);
+      if (afterRootQuery) {
+        afterRootQuery = false;
+        await targets.model.update({ ownerId: 1 }, { where: { id: 1 } });
+      }
+      return rows;
+    });
+
+    try {
+      const rows = await sources.repository.find({
+        appends: ['target.owner'],
+        include: [
+          {
+            association: 'target',
+            required: true,
+            include: [{ association: 'owner', required: false, where: { tenantId: 'A' } }],
+          },
+        ],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(rows[0].get('target')).toBeNull();
+    } finally {
+      findAll.mockRestore();
+    }
+  });
+
+  it('runs hydration-only before-find restrictions while preserving root eligibility', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    sources.model.addHook('beforeFindAfterOptions', 'restrict-hydrated-roots', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.where = { [Op.and]: [options.where || {}, { name: 'two' }] };
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([2]);
+    expect(rows[0].get('target').id).toBe(2);
+  });
+
+  it('runs hydration-only restrictions when root replacements are positional', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    sources.model.addHook('beforeFindAfterOptions', 'restrict-positional-hydration', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.where = { [Op.and]: [options.where || {}, { name: 'two' }] };
+      }
+    });
+
+    const rows = await sources.repository.find({
+      where: Sequelize.literal('"sources"."id" > ?'),
+      replacements: [0],
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([2]);
+    expect(rows[0].get('target').id).toBe(2);
+  });
+
+  it('preserves required joins introduced only by hydration finder hooks', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    sources.model.addHook('beforeFind', 'restrict-hydration-by-target', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.include = [{ association: 'target', required: true, where: { tenantId: 'B' } }];
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([2]);
+    expect(rows[0].get('target').id).toBe(2);
+  });
+
+  it.each(['replacements', 'bind'] as const)(
+    'isolates captured eligibility parameters from hydration-only %s updates',
+    async (parameterKind) => {
+      const { sources, visibilityNotes } = await setup();
+      await visibilityNotes.model.bulkCreate([
+        { tenantId: 'A', sourceId: 1 },
+        { tenantId: 'A', sourceId: 2 },
+      ]);
+      sources.model.addHook('beforeFindAfterOptions', 'replace-hydration-value', (options) => {
+        if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+          const placeholder = parameterKind === 'bind' ? '$tenant' : ':tenant';
+          options.where = Sequelize.literal(`"sources"."name" = ${placeholder}`);
+          options[parameterKind] = { tenant: 'two' };
+        }
+      });
+
+      const rows = await sources.repository.find({
+        appends: ['target'],
+        include: [
+          {
+            association: 'notes',
+            required: true,
+            where: Sequelize.literal(`"notes"."tenantId" = ${parameterKind === 'bind' ? '$tenant' : ':tenant'}`),
+          },
+        ],
+        [parameterKind]: { tenant: 'A' },
+        sort: ['id'],
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([2]);
+    },
+  );
 
   it('removes a required nested join removed by a root finder hook', async () => {
     const { sources, targets } = await setup();
@@ -1254,7 +1448,7 @@ describe('association visibility across query phases', () => {
       fields: [{ type: 'belongsTo', name: 'parent', target: 'deepCategories', foreignKey: 'parentId' }],
     });
     await db.sync();
-    const rows = Array.from({ length: 102 }, (_, index) => ({
+    const rows = Array.from({ length: 103 }, (_, index) => ({
       id: index + 1,
       parentId: index === 0 ? null : index,
     }));
@@ -1262,9 +1456,32 @@ describe('association visibility across query phases', () => {
 
     await expect(
       categories.repository.findOne({
-        filterByTk: 102,
+        filterByTk: 103,
         appends: ['parent(recursively=true)'],
       }),
     ).rejects.toThrow(/exceeded 100 levels/);
+  });
+
+  it('completes recursive loading when the final frontier has no more ancestor keys', async () => {
+    const categories = db.collection({
+      name: 'deepVisibleCategories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'deepVisibleCategories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    const rows = Array.from({ length: 102 }, (_, index) => ({
+      id: index + 1,
+      parentId: index === 0 ? null : index,
+    }));
+    await categories.model.bulkCreate(rows);
+
+    const leaf = await categories.repository.findOne({
+      filterByTk: 102,
+      appends: ['parent(recursively=true)'],
+    });
+
+    expect(leaf.id).toBe(102);
+    const ancestors: number[] = [];
+    for (let parent = leaf.get('parent'); parent; parent = parent.get('parent')) ancestors.push(parent.id);
+    expect(ancestors).toEqual(Array.from({ length: 101 }, (_, index) => 101 - index));
   });
 });

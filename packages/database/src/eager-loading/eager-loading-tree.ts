@@ -15,6 +15,8 @@ import {
   Utils,
   WhereOptions,
 } from 'sequelize';
+import { AbstractQuery } from 'sequelize/lib/dialects/abstract/query';
+import { injectReplacements } from 'sequelize/lib/utils/sql';
 
 import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
@@ -342,6 +344,7 @@ function applyIncludePolicies(
   source: IncludeType[] = [],
   baseline: IncludeType[] = [],
   model?: ModelStatic<any>,
+  reloadNode?: EagerLoadingNode,
 ): IncludeOptions[] {
   const result: IncludeOptions[] = current.flatMap((include) => {
     const associationName = includeAssociationName(include as IncludeType);
@@ -395,7 +398,8 @@ function applyIncludePolicies(
       if (!association) {
         throw new Error(`Required policy association "${associationName}" is not registered on ${model?.name}`);
       }
-      result.push(...requiredIncludes([{ ...updated, association }]));
+      const required = requiredIncludes([{ ...updated, association }]);
+      result.push(...(reloadNode ? reloadFilterIncludes({ ...reloadNode, filterIncludes: required }) : required));
     }
   }
 
@@ -408,6 +412,30 @@ function containsWhereClause(where: unknown, clause: unknown, visited = new Weak
   visited.add(where);
   const and = (where as Record<PropertyKey, unknown>)[Op.and];
   return Array.isArray(and) && and.some((condition) => containsWhereClause(condition, clause, visited));
+}
+
+function isolateQueryParameters(model: ModelStatic<any>, query: CapturedRootEligibilityQuery, prefix: string) {
+  const dialect = (model.sequelize as any).dialect;
+  const bind: Record<string, unknown> = {};
+  let sql = query.sql;
+  if (query.bind !== undefined) {
+    [sql] = AbstractQuery.formatBindParameters(
+      sql,
+      query.bind as FindOptions['bind'],
+      dialect.name,
+      (_match, key, values) => {
+        if (values[key] === undefined) return undefined;
+        const name = `${prefix}_${key}`;
+        bind[name] = values[key];
+        return `$${name}`;
+      },
+      { skipUnescape: true, skipValueReplace: false },
+    );
+  }
+  if (query.replacements !== undefined) {
+    sql = injectReplacements(sql, dialect, query.replacements as FindOptions['replacements']);
+  }
+  return { sql: sql.replace(/;\s*$/, ''), bind };
 }
 
 function applyRootQueryIncludes(
@@ -447,6 +475,7 @@ function applyRootQueryIncludes(
       include.include || [],
       baseline?.include || [],
       child.model,
+      child,
     );
     applyRootQueryIncludes(child, lodash.castArray(include.include || []), baseline?.include || []);
   }
@@ -716,27 +745,92 @@ export class EagerLoadingTree {
           this.rootEligibilityQuery = eligibilityQuery;
           if (eligibilityQuery.include) applyRootQueryIncludes(node, eligibilityQuery.include, includeForAll);
 
+          const rootEligibility = isolateQueryParameters(node.model, eligibilityQuery, 'tego_root');
+          const selectedKeys = { [primaryKey]: ids.map((i) => i.pk) };
           const findOptions: any = {
             where: {
-              [Op.and]: [
-                { [primaryKey]: ids.map((i) => i.pk) },
-                { [primaryKey]: { [Op.in]: literal(`(${eligibilityQuery.sql})`) } },
-              ],
+              [Op.and]: [selectedKeys, { [primaryKey]: { [Op.in]: literal(`(${rootEligibility.sql})`) } }],
             },
             attributes: node.attributes,
-            ...(eligibilityQuery.replacements === undefined ? {} : { replacements: eligibilityQuery.replacements }),
-            ...(eligibilityQuery.bind === undefined ? {} : { bind: eligibilityQuery.bind }),
-            // Eligibility hooks already ran against the captured query. Running finder
-            // hooks again on an include-free hydration query would apply a different plan.
+            ...(Object.keys(rootEligibility.bind).length ? { bind: rootEligibility.bind } : {}),
+            // Run finder hooks independently below, then intersect their effective
+            // query with the selected keys and captured eligibility at SQL level.
             hooks: false,
           };
 
-          const hydrationOptions = {
+          let hydrationOptions: any = {
             ...findOptions,
             ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
             transaction,
             include: [],
           };
+          if (this.rootQueryOptions?.hooks !== false) {
+            const eligibilityWhere = lodash.cloneDeep(hydrationOptions.where);
+            const hookOptions: any = lodash.cloneDeep(hydrationOptions);
+            const model = node.model as any;
+            hookOptions.where = lodash.cloneDeep(selectedKeys);
+            hookOptions.model = model;
+            hookOptions.hooks = true;
+            if (this.rootEligibilityQuery?.sourceReplacements !== undefined) {
+              hookOptions.replacements = lodash.cloneDeep(this.rootEligibilityQuery.sourceReplacements);
+            }
+            if (eligibilityQuery.bind !== undefined) hookOptions.bind = lodash.cloneDeep(eligibilityQuery.bind);
+            else delete hookOptions.bind;
+            model._injectScope(hookOptions);
+            await model.runHooks('beforeFind', hookOptions);
+            model._conformIncludes(hookOptions, model);
+            model._expandAttributes(hookOptions);
+            model._expandIncludeAll(hookOptions);
+            await model.runHooks('beforeFindAfterExpandIncludeAll', hookOptions);
+            hookOptions.originalAttributes = model._injectDependentVirtualAttributes(hookOptions.attributes);
+            const tableNames = { [model.getTableName(hookOptions)]: true };
+            if (hookOptions.include) {
+              hookOptions.hasJoin = true;
+              model._validateIncludedElements(hookOptions, tableNames);
+            }
+            if (!hookOptions.attributes) {
+              hookOptions.attributes = Object.keys(model.rawAttributes);
+              hookOptions.originalAttributes = model._injectDependentVirtualAttributes(hookOptions.attributes);
+            }
+            model.options.whereCollection = hookOptions.where || null;
+            Utils.mapFinderOptions(hookOptions, model);
+            const preparedHookOptions = model._paranoidClause(model, hookOptions);
+            await model.runHooks('beforeFindAfterOptions', preparedHookOptions);
+            const positionalReplacements = this.rootQueryOptions[POSITIONAL_REPLACEMENTS];
+            if (positionalReplacements instanceof PositionalReplacements) {
+              Object.assign(preparedHookOptions, positionalReplacements.normalize(preparedHookOptions, true));
+            }
+            const generator = model.sequelize.dialect.queryGenerator;
+            if (preparedHookOptions.having && !preparedHookOptions.group) {
+              preparedHookOptions.group = [`${model.name}.${primaryKeyField}`];
+            }
+            const hookSql = generator.selectQuery(model.getTableName(), preparedHookOptions, model);
+            const resolvedHookQuery =
+              positionalReplacements instanceof PositionalReplacements
+                ? positionalReplacements.resolve(hookSql, preparedHookOptions.replacements)
+                : { sql: hookSql, replacements: preparedHookOptions.replacements };
+            const hydrationEligibility = isolateQueryParameters(
+              model,
+              { ...resolvedHookQuery, bind: preparedHookOptions.bind },
+              'tego_hydration',
+            );
+            const alias = generator.quoteIdentifier('_tego_hydration_eligibility');
+            const key = generator.quoteIdentifier(primaryKey);
+            const hydrationSql = `SELECT ${alias}.${key} FROM (${hydrationEligibility.sql}) AS ${alias}`;
+            hydrationOptions = {
+              ...findOptions,
+              ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
+              transaction,
+              include: [],
+              where: {
+                [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
+              },
+              ...(Object.keys(hydrationEligibility.bind).length
+                ? { bind: { ...rootEligibility.bind, ...hydrationEligibility.bind } }
+                : {}),
+              hooks: false,
+            };
+          }
           instances = await node.model.findAll(hydrationOptions);
           if (this.rootQueryOptions?.hooks !== false) {
             await node.model.runHooks('afterFind', instances, hydrationOptions);
@@ -851,13 +945,14 @@ export class EagerLoadingTree {
             const maxRecursiveDepth = 100;
             let recursiveDepth = 0;
             while (pending.length) {
-              if (recursiveDepth++ >= maxRecursiveDepth) {
-                throw new Error(`Recursive association loading exceeded ${maxRecursiveDepth} levels`);
-              }
               const keys = [...new Set(pending.map((instance) => instance.get(foreignKey)))].filter(
                 (key) => key != null && !visited.has(key),
               );
               if (!keys.length) break;
+              if (recursiveDepth >= maxRecursiveDepth) {
+                throw new Error(`Recursive association loading exceeded ${maxRecursiveDepth} levels`);
+              }
+              recursiveDepth++;
               keys.forEach((key) => visited.add(key));
               pending = await node.model.findAll({
                 ...queryParameters,
