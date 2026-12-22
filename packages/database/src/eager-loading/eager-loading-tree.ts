@@ -862,6 +862,7 @@ export class EagerLoadingTree {
             transaction,
             include: [],
           };
+          let afterFindOptions: any;
           if (this.rootQueryOptions?.hooks !== false) {
             const eligibilityWhere = lodash.cloneDeep(hydrationOptions.where);
             const hookOptions: any = lodash.cloneDeep(hydrationOptions);
@@ -871,7 +872,11 @@ export class EagerLoadingTree {
             hookOptions.include = lodash.cloneDeep(includeForSort);
             hookOptions.model = model;
             hookOptions.hooks = true;
-            const initialHydrationAttributes = lodash.cloneDeep(hookOptions.attributes);
+            // Compare the same mapped representation on both sides. Mapping a
+            // field name to [column, attribute] is not a public projection change.
+            const initialProjectionOptions = { attributes: lodash.cloneDeep(hookOptions.attributes) };
+            model._expandAttributes(initialProjectionOptions);
+            Utils.mapFinderOptions(initialProjectionOptions, model);
             if (this.rootEligibilityQuery?.sourceReplacements !== undefined) {
               hookOptions.replacements = lodash.cloneDeep(this.rootEligibilityQuery.sourceReplacements);
             }
@@ -906,6 +911,12 @@ export class EagerLoadingTree {
                 [model.getTableName(preparedHookOptions)]: true,
               });
             }
+            const effectiveProjectionOptions = { attributes: lodash.cloneDeep(preparedHookOptions.attributes) };
+            Utils.mapFinderOptions(effectiveProjectionOptions, model);
+            const projectionChanged = !lodash.isEqual(
+              effectiveProjectionOptions.attributes,
+              initialProjectionOptions.attributes,
+            );
             const positionalReplacements = this.rootQueryOptions[POSITIONAL_REPLACEMENTS];
             if (positionalReplacements instanceof PositionalReplacements) {
               Object.assign(preparedHookOptions, positionalReplacements.normalize(preparedHookOptions, true));
@@ -922,7 +933,7 @@ export class EagerLoadingTree {
             ) {
               hydrationProjection.push(primaryKey);
             }
-            if (!lodash.isEqual(preparedHookOptions.attributes, initialHydrationAttributes)) {
+            if (projectionChanged) {
               node.rawAttributes = hydrationProjection.flatMap((attribute) => {
                 if (typeof attribute === 'string') return [attribute];
                 if (Array.isArray(attribute) && typeof attribute[1] === 'string') return [attribute[1]];
@@ -950,10 +961,14 @@ export class EagerLoadingTree {
             const key = generator.quoteIdentifier(primaryKey);
             const hydrationSql = `SELECT ${alias}.${key} FROM (${hydrationEligibility.sql}) AS ${alias}`;
             const hydrationProjectionOptions = isolateProjectionBinds(model, finalProjection, preparedHookOptions.bind);
-            const hydrationIncludes = projectionIncludes(
-              hydrationProjection,
-              lodash.castArray(preparedHookOptions.include || []) as IncludeType[],
-            );
+            // A grouped projection must retain the joins that define its input
+            // rows, including joins not named directly by an aggregate expression.
+            const hydrationIncludes = preparedHookOptions.group
+              ? preparedHookOptions.include || []
+              : projectionIncludes(
+                  hydrationProjection,
+                  lodash.castArray(preparedHookOptions.include || []) as IncludeType[],
+                );
             const hydrationIncludeBind =
               preparedHookOptions.bind && !Array.isArray(preparedHookOptions.bind)
                 ? lodash.pick(preparedHookOptions.bind, [...includeBindReferences(hydrationIncludes)])
@@ -969,6 +984,9 @@ export class EagerLoadingTree {
               ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
               transaction,
               include: hydrationIncludes,
+              ...(preparedHookOptions.group === undefined
+                ? {}
+                : { group: lodash.cloneDeep(preparedHookOptions.group) }),
               attributes: hydrationProjectionOptions.attributes,
               where: {
                 [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
@@ -979,10 +997,13 @@ export class EagerLoadingTree {
                 : { replacements: preparedHookOptions.replacements }),
               hooks: false,
             };
+            // Hooks observe the effective hydration plan, even when SQL-only
+            // pruning avoids materializing joins used solely for sorting.
+            afterFindOptions = { ...hydrationOptions, include: preparedHookOptions.include || [] };
           }
           instances = await node.model.findAll(hydrationOptions);
           if (this.rootQueryOptions?.hooks !== false) {
-            await node.model.runHooks('afterFind', instances, hydrationOptions);
+            await node.model.runHooks('afterFind', instances, afterFindOptions);
           }
           // ID selection already applied root and association ordering before paging.
           // Reuse that order without adding sort joins to the hydration result.

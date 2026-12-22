@@ -354,6 +354,88 @@ describe('association visibility across query phases', () => {
     expect(rows[0].dataValues).not.toHaveProperty('targetId');
   });
 
+  it.each([false, true])(
+    'does not publish mapped linkage keys with an unchanged projection (hook=%s)',
+    async (hook) => {
+      const { sources, visibilityNotes } = await setup(true);
+      await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+      if (hook) {
+        sources.model.addHook('beforeFindAfterOptions', 'copy-hydration-projection', (options) => {
+          if (Array.isArray(options.attributes)) options.attributes = [...options.attributes];
+        });
+      }
+
+      const rows = await sources.repository.find({
+        fields: ['name'],
+        appends: ['target'],
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].get('name')).toBe('one');
+      expect(rows[0].get('target').id).toBe(1);
+      expect(rows[0].dataValues).not.toHaveProperty('id');
+      expect(rows[0].dataValues).not.toHaveProperty('targetId');
+    },
+  );
+
+  it('runs afterFind redaction with the unpaged hydration sort joins', async () => {
+    const { sources } = await setup();
+    let redacted = 0;
+    sources.model.addHook('afterFind', 'redact-sorted-hydration', (rows, options) => {
+      const includes = (Array.isArray(options.include) ? options.include : []) as IncludeOptions[];
+      const hasSortJoin = includes.some((include) =>
+        typeof include.association === 'string'
+          ? include.association === 'targets'
+          : include.association?.as === 'targets',
+      );
+      if (hasSortJoin && options.limit === undefined) {
+        for (const row of rows as any[]) {
+          delete row.dataValues.name;
+          redacted++;
+        }
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      sort: ['targets.tenantId', 'id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    expect(redacted).toBe(2);
+    expect(rows.map((row) => row.get('name'))).toEqual([undefined, undefined]);
+    expect(rows.map((row) => row.get('target').id)).toEqual([1, 3]);
+  });
+
+  it('retains hook grouping when hydrating aggregate projections', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 1 },
+      { tenantId: 'A', sourceId: 2 },
+    ]);
+    sources.model.addHook('beforeFind', 'group-hydration-projection', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', attributes: [], required: true }];
+      options.attributes = ['id', [Sequelize.fn('COUNT', Sequelize.col('notes.id')), 'noteCount']];
+      options.group = ['sources.id'];
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true }],
+      sort: ['id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1, 2]);
+    expect(rows.map((row) => Number(row.get('noteCount')))).toEqual([2, 1]);
+    expect(rows.map((row) => row.get('target').id)).toEqual([1, 2]);
+  });
+
   it('retains internal association keys after a hydration hook narrows public fields', async () => {
     const { sources, visibilityNotes } = await setup();
     await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
@@ -408,7 +490,7 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([3]);
     expect(rows[0].get('target').id).toBe(3);
-    expect(hydratedAssociations).toEqual([]);
+    expect(hydratedAssociations).toEqual(['targets']);
   });
 
   it('retains a custom has-many source key after a hydration hook narrows fields', async () => {
