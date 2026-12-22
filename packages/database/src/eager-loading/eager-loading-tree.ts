@@ -452,7 +452,11 @@ function removeWhereConjunct(
   const remaining = and
     .map((condition) => removeWhereConjunct(condition as WhereOptions, clause))
     .filter((condition): condition is WhereOptions => condition !== undefined);
-  if (!remaining.length) return undefined;
+  if (!remaining.length) {
+    const remainingPredicates = { ...where } as Record<PropertyKey, unknown>;
+    delete remainingPredicates[Op.and];
+    return Reflect.ownKeys(remainingPredicates).length ? (remainingPredicates as WhereOptions) : undefined;
+  }
   return { ...(where as object), [Op.and]: remaining } as WhereOptions;
 }
 

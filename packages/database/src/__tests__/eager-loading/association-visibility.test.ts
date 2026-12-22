@@ -1710,6 +1710,72 @@ describe('association visibility across query phases', () => {
     expect(rows[0].get('comments').every((comment) => comment.get('tenantId') === 'A')).toBe(true);
   });
 
+  it.each(['string', 'symbol'])('preserves sibling %s predicates when removing a filter include', async (kind) => {
+    const posts = db.collection({
+      name: 'filterPosts',
+      fields: [
+        { type: 'string', name: 'title' },
+        { type: 'hasMany', name: 'comments', target: 'filterComments', foreignKey: 'postId' },
+      ],
+    });
+    const comments = db.collection({
+      name: 'filterComments',
+      fields: [
+        { type: 'string', name: 'content' },
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'post', target: 'filterPosts', foreignKey: 'postId' },
+      ],
+    });
+    await db.sync();
+    await posts.repository.create({
+      values: [
+        {
+          title: 'visible',
+          comments: [
+            { content: 'matched', tenantId: 'A' },
+            { content: 'other', tenantId: 'A' },
+            { content: 'matched', tenantId: 'B' },
+          ],
+        },
+        { title: 'hidden', comments: [{ content: 'matched', tenantId: 'B' }] },
+      ],
+    });
+    posts.model.addHook('beforeFindAfterOptions', `add-${kind}-sibling-predicate`, (options) => {
+      const include = (Array.isArray(options.include) ? options.include : []).find((candidate) => {
+        if (!candidate || typeof candidate !== 'object' || !('association' in candidate)) return false;
+        const association = (candidate as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'comments' : association.as === 'comments';
+      }) as IncludeOptions | undefined;
+      if (!include) return;
+
+      const sibling = kind === 'string' ? { content: { [Op.ne]: 'other' } } : { [Op.or]: [{ tenantId: 'A' }] };
+      include.where = { ...sibling, [Op.and]: [include.where] };
+    });
+
+    const rows = await posts.repository.find({
+      appends: ['comments'],
+      sort: ['id'],
+      include: [{ association: 'comments', fromFilter: true, where: { content: 'matched' } }] as any,
+    });
+
+    expect(rows.map((row) => row.get('title'))).toEqual(kind === 'string' ? ['visible', 'hidden'] : ['visible']);
+    const visibleComments = rows[0].get('comments').map((comment) => [comment.get('content'), comment.get('tenantId')]);
+    expect(visibleComments).toEqual(
+      kind === 'string'
+        ? [
+            ['matched', 'A'],
+            ['matched', 'B'],
+          ]
+        : [
+            ['matched', 'A'],
+            ['other', 'A'],
+          ],
+    );
+    if (kind === 'string') {
+      expect(rows[1].get('comments').map((comment) => comment.get('content'))).toEqual(['matched']);
+    }
+  });
+
   it.each(['target', 'targets'])(
     'keeps mapped primary keys and nested %s filters across query phases',
     async (association) => {
