@@ -350,6 +350,150 @@ describe('association visibility across query phases', () => {
 
     expect(rows.map((row) => row.id)).toEqual([1]);
     expect(rows[0].get('name')).toBeUndefined();
+    expect(rows[0].get('target').id).toBe(1);
+    expect(rows[0].dataValues).not.toHaveProperty('targetId');
+  });
+
+  it('retains internal association keys after a hydration hook narrows public fields', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFindAfterOptions', 'narrow-associated-root', (options) => {
+      if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+        options.attributes = ['name'];
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target', 'targets', 'notes'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('name')).toBe('one');
+    expect(rows[0].get('target').id).toBe(1);
+    expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 2, 3]);
+    expect(rows[0].get('notes').map((note) => note.sourceId)).toEqual([1]);
+    expect(rows[0].dataValues).not.toHaveProperty('targetId');
+  });
+
+  it('preserves hydration-only sort join visibility checks on paginated reads', async () => {
+    const { sources } = await setup();
+    let hydratedAssociations: string[] = [];
+    sources.model.addHook('beforeFindAfterOptions', 'exclude-first-sorted-root-during-hydration', (options) => {
+      const includes = Array.isArray(options.include) ? options.include : [];
+      const sortsByTargets = includes.some((include) => {
+        if (!include || typeof include !== 'object' || !('association' in include)) return false;
+        const association = (include as IncludeOptions).association;
+        return typeof association === 'string' ? association === 'targets' : association.as === 'targets';
+      });
+      if (sortsByTargets && options.limit === undefined) {
+        options.where = { [Op.and]: [options.where || {}, { name: 'three' }] };
+      }
+    });
+    sources.model.addHook('afterFind', 'capture-hydration-includes', (_rows, options) => {
+      const hydrationOptions = options as any;
+      if (hydrationOptions.hooks === false) {
+        hydratedAssociations = (Array.isArray(hydrationOptions.include) ? hydrationOptions.include : []).map(
+          (include) => (typeof include.association === 'string' ? include.association : include.association?.as),
+        );
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      sort: ['targets.tenantId', 'id'],
+      limit: 3,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(rows[0].get('target').id).toBe(3);
+    expect(hydratedAssociations).toEqual([]);
+  });
+
+  it('retains a custom has-many source key after a hydration hook narrows fields', async () => {
+    const records = db.collection({
+      name: 'customKeyRecords',
+      autoGenId: true,
+      fields: [
+        { type: 'string', name: 'code', unique: true },
+        { type: 'string', name: 'name' },
+        { type: 'hasOne', name: 'profile', target: 'customKeyProfiles', sourceKey: 'code', foreignKey: 'recordCode' },
+        { type: 'hasMany', name: 'entries', target: 'customKeyEntries', sourceKey: 'code', foreignKey: 'recordCode' },
+        {
+          type: 'belongsToMany',
+          name: 'tags',
+          target: 'customKeyTags',
+          through: 'customKeyRecordTags',
+          sourceKey: 'code',
+          foreignKey: 'recordCode',
+          otherKey: 'tagId',
+        },
+      ],
+    });
+    const profiles = db.collection({ name: 'customKeyProfiles', fields: [{ type: 'string', name: 'label' }] });
+    const entries = db.collection({ name: 'customKeyEntries', fields: [{ type: 'string', name: 'label' }] });
+    const tags = db.collection({ name: 'customKeyTags', fields: [{ type: 'string', name: 'label' }] });
+    await db.sync();
+    const record = await records.model.create({ id: 1, code: 'record-one', name: 'one' });
+    await profiles.model.create({ label: 'profile', recordCode: 'record-one' });
+    await entries.model.create({ label: 'linked', recordCode: 'record-one' });
+    const tag = await tags.model.create({ label: 'tag' });
+    await record.addTag(tag);
+    records.model.addHook('beforeFindAfterOptions', 'narrow-custom-key-record', (options) => {
+      if (options.limit === undefined) {
+        options.attributes = ['name'];
+      }
+    });
+
+    const rows = await records.repository.find({
+      appends: ['profile', 'entries', 'tags'],
+      sort: ['entries.label', 'id'],
+      limit: 3,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('name')).toBe('one');
+    expect(rows[0].get('profile').get('label')).toBe('profile');
+    expect(rows[0].get('entries').map((entry) => entry.get('label'))).toEqual(['linked']);
+    expect(rows[0].get('tags').map((item) => item.get('label'))).toEqual(['tag']);
+    expect(rows[0].dataValues).not.toHaveProperty('code');
+  });
+
+  it('keeps hook-added join columns available to final hydration projection', async () => {
+    const { sources, visibilityNotes } = await setup();
+    await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+    sources.model.addHook('beforeFind', 'project-hook-join-column', (options) => {
+      if (
+        options.limit === undefined &&
+        (!options.include || (Array.isArray(options.include) && options.include.length === 0))
+      ) {
+        options.include = [
+          {
+            association: 'target',
+            required: true,
+            attributes: [],
+            where: Sequelize.literal('"target"."tenantId" = $projectionTenant'),
+          },
+        ];
+        options.bind = { ...(options.bind || {}), projectionTenant: 'A' };
+        options.attributes = [
+          ...(Array.isArray(options.attributes) ? options.attributes : []),
+          [Sequelize.col('target.tenantId'), 'hookTenant'],
+        ];
+      }
+    });
+
+    const rows = await sources.repository.find({
+      appends: ['target'],
+      include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('target').id).toBe(1);
+    expect(rows[0].get('hookTenant')).toBe('A');
   });
 
   it('projects a mapped primary key for narrowed hydration eligibility hooks', async () => {

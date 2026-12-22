@@ -273,6 +273,31 @@ function associationBindReferences(node: EagerLoadingNode): Set<string> {
   return references;
 }
 
+function includeBindReferences(includes: IncludeOptions[]): Set<string> {
+  const references = new Set<string>();
+  const visited = new WeakSet<object>();
+  const visitPredicate = (value: unknown) => {
+    if (!value || typeof value !== 'object' || visited.has(value)) return;
+    visited.add(value);
+    if (value.constructor?.name === 'Literal') {
+      for (const match of (value as { val: string }).val.matchAll(/\B\$(\$|\w+)/g)) {
+        if (match[1] !== '$') references.add(match[1]);
+      }
+      return;
+    }
+    for (const key of Reflect.ownKeys(value)) visitPredicate((value as Record<PropertyKey, unknown>)[key]);
+  };
+  const visitIncludes = (queryIncludes: IncludeOptions[]) => {
+    for (const include of queryIncludes) {
+      visitPredicate(include.where);
+      visitPredicate(include.through?.where);
+      visitIncludes(lodash.castArray(include.include || []) as IncludeOptions[]);
+    }
+  };
+  visitIncludes(includes);
+  return references;
+}
+
 function associationReloadWhere(node: EagerLoadingNode, rootAlias?: string): WhereOptions | undefined {
   assertNoParentAliasPredicate(node, node.where, rootAlias);
   if (!node.where || associationAliasPath(node) === node.model.name || !predicateNeedsQueryAlias(node.where)) {
@@ -449,6 +474,57 @@ function isolateProjectionBinds(model: ModelStatic<any>, attributes: unknown, so
     return undefined;
   });
   return { attributes: projection, bind };
+}
+
+function associationLinkageAttributes(node: EagerLoadingNode): string[] {
+  return node.children.flatMap((child) => {
+    const association = child.association;
+    if (association.associationType === 'BelongsTo') return [association.foreignKey];
+    if (
+      association.associationType === 'HasOne' ||
+      association.associationType === 'HasMany' ||
+      association.associationType === 'BelongsToMany'
+    ) {
+      return [(association as Association & { sourceKey: string }).sourceKey];
+    }
+    return [];
+  });
+}
+
+function includeProjectionAliases(include: IncludeType, parentPath = ''): string[] {
+  const association = typeof include.association === 'string' ? undefined : include.association;
+  const name = include.as || association?.as || include.association;
+  if (typeof name !== 'string') return [];
+
+  const path = parentPath ? `${parentPath}->${name}` : name;
+  const aliases = [path, path.replace(/->/g, '.')];
+  const throughName = include.through?.as || (association as any)?.through?.model?.name;
+  if (throughName) aliases.push(`${path}->${throughName}`, `${path}.${throughName}`);
+  for (const child of lodash.castArray(include.include || []) as IncludeType[]) {
+    aliases.push(...includeProjectionAliases(child, path));
+  }
+  return aliases;
+}
+
+function projectionIncludes(attributes: unknown[], includes: IncludeType[], parentPath = ''): IncludeOptions[] {
+  return includes.flatMap((include) => {
+    const association = typeof include.association === 'string' ? undefined : include.association;
+    const name = include.as || association?.as || include.association;
+    if (typeof name !== 'string') return [];
+
+    const path = parentPath ? `${parentPath}->${name}` : name;
+    const aliases = includeProjectionAliases(include, parentPath);
+    if (!attributes.some((attribute) => findParentAliasReference(attribute, aliases))) return [];
+
+    return [
+      {
+        ...include,
+        ...(include.include
+          ? { include: projectionIncludes(attributes, lodash.castArray(include.include) as IncludeType[], path) }
+          : {}),
+      } as IncludeOptions,
+    ];
+  });
 }
 
 function applyRootQueryIncludes(
@@ -792,8 +868,10 @@ export class EagerLoadingTree {
             const model = node.model as any;
             hookOptions.where = lodash.cloneDeep(selectedKeys);
             hookOptions.attributes = lodash.cloneDeep(node.attributes);
+            hookOptions.include = lodash.cloneDeep(includeForSort);
             hookOptions.model = model;
             hookOptions.hooks = true;
+            const initialHydrationAttributes = lodash.cloneDeep(hookOptions.attributes);
             if (this.rootEligibilityQuery?.sourceReplacements !== undefined) {
               hookOptions.replacements = lodash.cloneDeep(this.rootEligibilityQuery.sourceReplacements);
             }
@@ -819,6 +897,15 @@ export class EagerLoadingTree {
             Utils.mapFinderOptions(hookOptions, model);
             const preparedHookOptions = model._paranoidClause(model, hookOptions);
             await model.runHooks('beforeFindAfterOptions', preparedHookOptions);
+            model._conformIncludes(preparedHookOptions, model);
+            model._expandAttributes(preparedHookOptions);
+            model._expandIncludeAll(preparedHookOptions);
+            if (preparedHookOptions.include) {
+              preparedHookOptions.hasJoin = true;
+              model._validateIncludedElements(preparedHookOptions, {
+                [model.getTableName(preparedHookOptions)]: true,
+              });
+            }
             const positionalReplacements = this.rootQueryOptions[POSITIONAL_REPLACEMENTS];
             if (positionalReplacements instanceof PositionalReplacements) {
               Object.assign(preparedHookOptions, positionalReplacements.normalize(preparedHookOptions, true));
@@ -835,6 +922,18 @@ export class EagerLoadingTree {
             ) {
               hydrationProjection.push(primaryKey);
             }
+            if (!lodash.isEqual(preparedHookOptions.attributes, initialHydrationAttributes)) {
+              node.rawAttributes = hydrationProjection.flatMap((attribute) => {
+                if (typeof attribute === 'string') return [attribute];
+                if (Array.isArray(attribute) && typeof attribute[1] === 'string') return [attribute[1]];
+                return [];
+              });
+            }
+            const internalAttributes = associationLinkageAttributes(node);
+            const finalProjection = [...hydrationProjection];
+            for (const attribute of internalAttributes) {
+              if (!finalProjection.includes(attribute)) finalProjection.push(attribute);
+            }
             const hookQueryOptions = { ...preparedHookOptions, attributes: hydrationProjection };
             Utils.mapFinderOptions(hookQueryOptions, model);
             const hookSql = generator.selectQuery(model.getTableName(), hookQueryOptions, model);
@@ -850,12 +949,17 @@ export class EagerLoadingTree {
             const alias = generator.quoteIdentifier('_tego_hydration_eligibility');
             const key = generator.quoteIdentifier(primaryKey);
             const hydrationSql = `SELECT ${alias}.${key} FROM (${hydrationEligibility.sql}) AS ${alias}`;
-            const hydrationProjectionOptions = isolateProjectionBinds(
-              model,
+            const hydrationProjectionOptions = isolateProjectionBinds(model, finalProjection, preparedHookOptions.bind);
+            const hydrationIncludes = projectionIncludes(
               hydrationProjection,
-              preparedHookOptions.bind,
+              lodash.castArray(preparedHookOptions.include || []) as IncludeType[],
             );
+            const hydrationIncludeBind =
+              preparedHookOptions.bind && !Array.isArray(preparedHookOptions.bind)
+                ? lodash.pick(preparedHookOptions.bind, [...includeBindReferences(hydrationIncludes)])
+                : {};
             const hydrationBind = {
+              ...hydrationIncludeBind,
               ...rootEligibility.bind,
               ...hydrationEligibility.bind,
               ...hydrationProjectionOptions.bind,
@@ -864,7 +968,7 @@ export class EagerLoadingTree {
               ...findOptions,
               ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
               transaction,
-              include: [],
+              include: hydrationIncludes,
               attributes: hydrationProjectionOptions.attributes,
               where: {
                 [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
