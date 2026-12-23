@@ -257,8 +257,10 @@ describe('association visibility across query phases', () => {
       sort: ['id'],
     });
 
-    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].dataValues).not.toHaveProperty('id');
     expect(rows[0].get('hookTenant')).toBe('A');
+    expect(rows[0].get('target').id).toBe(1);
   });
 
   it('rechecks root eligibility when hydrating IDs selected by the first query', async () => {
@@ -500,6 +502,146 @@ describe('association visibility across query phases', () => {
     expect(rows.map((row) => row.get('target').id)).toEqual([1, 2]);
   });
 
+  it.each([false, true])(
+    'keeps an omitted primary key private while hydrating associations (mapped=%s)',
+    async (mappedKeys) => {
+      const { sources, visibilityNotes } = await setup(mappedKeys);
+      await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
+      sources.model.addHook('beforeFindAfterOptions', 'narrow-public-hydration-fields', (options) => {
+        if (!options.include || (Array.isArray(options.include) && options.include.length === 0)) {
+          options.attributes = ['name'];
+        }
+      });
+
+      const rows = await sources.repository.find({
+        fields: ['name'],
+        appends: ['target', 'targets', 'notes'],
+        include: [{ association: 'notes', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+      });
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].get('name')).toBe('one');
+      expect(rows[0].get('target').id).toBe(1);
+      expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 2, 3]);
+      expect(rows[0].get('notes').map((note) => note.sourceId)).toEqual([1]);
+      expect(Object.keys(rows[0].dataValues).sort()).toEqual(['name', 'notes', 'target', 'targets']);
+    },
+  );
+
+  it.each([
+    ['ordered limit', 'DESC', 1, undefined, 'plain'],
+    ['ordered offset', 'ASC', undefined, 1, 'plain'],
+    ['ordered limit and offset', 'ASC', 1, 1, 'plain'],
+    ['ordering only', 'DESC', undefined, undefined, 'plain'],
+    ['order bind', 'ASC', 1, undefined, 'bind'],
+    ['order array bind', 'ASC', 1, undefined, 'arrayBind'],
+    ['order named replacement', 'ASC', 1, undefined, 'replacement'],
+    ['order positional replacement', 'ASC', 1, undefined, 'positional'],
+  ] as const)('applies the hydration hook group window: %s', async (_name, direction, limit, offset, parameterKind) => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+    const notes = await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 1 },
+    ]);
+    const permittedNoteId = Number(notes[1].get('id'));
+    const observedNotes: number[] = [];
+    sources.model.addHook('beforeFind', 'window-hydration-groups', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', required: true, attributes: [] }];
+      options.attributes = ['id', [Sequelize.fn('MIN', Sequelize.col('notes.id')), 'hookNote']];
+      options.group = ['sources.id', 'notes.tenantId'];
+      if (parameterKind === 'plain') {
+        options.order = [[Sequelize.fn('MIN', Sequelize.col('notes.id')), direction]];
+      } else {
+        const placeholder =
+          parameterKind === 'bind'
+            ? '$preferred'
+            : parameterKind === 'arrayBind'
+              ? '$1'
+              : parameterKind === 'replacement'
+                ? ':preferred'
+                : '?';
+        options.order = [
+          [Sequelize.literal(`CASE WHEN MIN("notes"."id") = ${placeholder} THEN 0 ELSE 1 END`), direction],
+        ];
+        if (parameterKind === 'bind') options.bind = { preferred: permittedNoteId };
+        else if (parameterKind === 'arrayBind') options.bind = [permittedNoteId];
+        else if (parameterKind === 'replacement') options.replacements = { preferred: permittedNoteId };
+        else options.replacements = [permittedNoteId];
+      }
+      options.subQuery = false;
+      options.limit = limit;
+      options.offset = offset;
+    });
+    sources.model.addHook('afterFind', 'observe-windowed-hydration-groups', (rows, options) => {
+      if (
+        options.group &&
+        Array.isArray(options.attributes) &&
+        options.attributes.some((attribute) => Array.isArray(attribute) && attribute[1] === 'hookNote') &&
+        Array.isArray(rows)
+      ) {
+        observedNotes.push(...rows.map((row) => Number(row.get('hookNote'))));
+      }
+    });
+
+    const rows = await sources.repository.find({
+      fields: ['id'],
+      include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(Number(rows[0].get('hookNote'))).toBe(permittedNoteId);
+    expect(observedNotes).toEqual([permittedNoteId]);
+  });
+
+  it('applies grouped hydration offsets once across selected roots', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityLabels.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 3 },
+    ]);
+    const notes = await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 3 },
+    ]);
+    const observedNotes: number[] = [];
+    sources.model.addHook('beforeFind', 'window-groups-across-roots', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', required: true, attributes: [] }];
+      options.attributes = ['id', [Sequelize.fn('MIN', Sequelize.col('notes.id')), 'hookNote']];
+      options.group = ['sources.id', 'notes.tenantId'];
+      options.order = [[Sequelize.col('sources.id'), 'ASC']];
+      options.subQuery = false;
+      options.limit = 1;
+      options.offset = 1;
+    });
+    sources.model.addHook('afterFind', 'observe-groups-across-roots', (rows, options) => {
+      if (
+        options.group &&
+        Array.isArray(options.attributes) &&
+        options.attributes.some((attribute) => Array.isArray(attribute) && attribute[1] === 'hookNote') &&
+        Array.isArray(rows)
+      ) {
+        observedNotes.push(...rows.map((row) => Number(row.get('hookNote'))));
+      }
+    });
+
+    const rows = await sources.repository.find({
+      fields: ['id'],
+      include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(Number(rows[0].get('hookNote'))).toBe(Number(notes[1].get('id')));
+    expect(observedNotes).toEqual([Number(notes[1].get('id'))]);
+  });
+
   it('retains internal association keys after a hydration hook narrows public fields', async () => {
     const { sources, visibilityNotes } = await setup();
     await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
@@ -515,8 +657,8 @@ describe('association visibility across query phases', () => {
       sort: ['id'],
     });
 
-    expect(rows.map((row) => row.id)).toEqual([1]);
-    expect(rows[0].get('name')).toBe('one');
+    expect(rows.map((row) => row.get('name'))).toEqual(['one']);
+    expect(rows[0].dataValues).not.toHaveProperty('id');
     expect(rows[0].get('target').id).toBe(1);
     expect(rows[0].get('targets').map((target) => target.id)).toEqual([1, 2, 3]);
     expect(rows[0].get('notes').map((note) => note.sourceId)).toEqual([1]);
@@ -598,8 +740,8 @@ describe('association visibility across query phases', () => {
       limit: 3,
     });
 
-    expect(rows.map((row) => row.id)).toEqual([1]);
-    expect(rows[0].get('name')).toBe('one');
+    expect(rows.map((row) => row.get('name'))).toEqual(['one']);
+    expect(rows[0].dataValues).not.toHaveProperty('id');
     expect(rows[0].get('profile').get('label')).toBe('profile');
     expect(rows[0].get('entries').map((entry) => entry.get('label'))).toEqual(['linked']);
     expect(rows[0].get('tags').map((item) => item.get('label'))).toEqual(['tag']);
@@ -646,7 +788,8 @@ describe('association visibility across query phases', () => {
         limit: 1,
       });
 
-      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].dataValues).not.toHaveProperty('id');
       expect(rows[0].get('target').id).toBe(1);
       expect(rows[0].get('hookTenant')).toBe('A');
     },
@@ -801,7 +944,9 @@ describe('association visibility across query phases', () => {
       sort: ['id'],
     });
 
-    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows.map((row) => row.get('name'))).toEqual(['one']);
+    expect(rows[0].dataValues).not.toHaveProperty('id');
+    expect(rows[0].get('target').id).toBe(1);
   });
 
   it.each([

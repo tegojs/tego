@@ -1067,13 +1067,6 @@ export class EagerLoadingTree {
               preparedHookOptions.group = [`${model.name}.${primaryKeyField}`];
             }
             const hydrationProjection = lodash.castArray(preparedHookOptions.attributes).slice();
-            if (
-              !hydrationProjection.some(
-                (attribute) => attribute === primaryKey || (Array.isArray(attribute) && attribute[1] === primaryKey),
-              )
-            ) {
-              hydrationProjection.push(primaryKey);
-            }
             if (projectionChanged) {
               node.rawAttributes = hydrationProjection.flatMap((attribute) => {
                 if (typeof attribute === 'string') return [attribute];
@@ -1081,12 +1074,29 @@ export class EagerLoadingTree {
                 return [];
               });
             }
+            if (
+              !hydrationProjection.some(
+                (attribute) => attribute === primaryKey || (Array.isArray(attribute) && attribute[1] === primaryKey),
+              )
+            ) {
+              hydrationProjection.push(primaryKey);
+            }
             const internalAttributes = associationLinkageAttributes(node);
             const finalProjection = [...hydrationProjection];
             for (const attribute of internalAttributes) {
               if (!finalProjection.includes(attribute)) finalProjection.push(attribute);
             }
-            const hookQueryOptions = { ...preparedHookOptions, attributes: hydrationProjection };
+            // Apply a grouped window only to the query returning its values;
+            // reducing a window to root keys loses which groups were permitted.
+            const hydrationWindow: Pick<FindOptions, 'order' | 'limit' | 'offset' | 'subQuery'> =
+              preparedHookOptions.group
+                ? lodash.pick(preparedHookOptions, ['order', 'limit', 'offset', 'subQuery'])
+                : {};
+            const hookQueryOptions = {
+              ...preparedHookOptions,
+              attributes: hydrationProjection,
+              ...(preparedHookOptions.group ? { order: undefined, limit: undefined, offset: undefined } : {}),
+            };
             Utils.mapFinderOptions(hookQueryOptions, model);
             const hookSql = generator.selectQuery(model.getTableName(), hookQueryOptions, model);
             const resolvedHookQuery =
@@ -1131,6 +1141,11 @@ export class EagerLoadingTree {
               preparedHookOptions.bind,
             );
             const hydrationIncludes = hydrationIncludesOptions.attributes as IncludeOptions[];
+            const hydrationOrderOptions = isolateProjectionBinds(
+              model,
+              hydrationWindow.order,
+              preparedHookOptions.bind,
+            );
             const hydrationGroupOptions = preparedHookOptions.group
               ? isolateProjectionBinds(model, preparedHookOptions.group, preparedHookOptions.bind)
               : undefined;
@@ -1138,6 +1153,7 @@ export class EagerLoadingTree {
               ...hydrationIncludesOptions.bind,
               ...hydrationWhereOptions.bind,
               ...hydrationHavingOptions?.bind,
+              ...hydrationOrderOptions.bind,
               ...(hydrationGroupOptions?.bind || {}),
               ...rootEligibility.bind,
               ...hydrationEligibility.bind,
@@ -1148,6 +1164,8 @@ export class EagerLoadingTree {
               ...(this.rootQueryOptions?.paranoid === undefined ? {} : { paranoid: this.rootQueryOptions.paranoid }),
               transaction,
               include: hydrationIncludes,
+              ...hydrationWindow,
+              order: hydrationOrderOptions.attributes,
               ...(hydrationGroupOptions ? { group: hydrationGroupOptions.attributes } : {}),
               ...(hydrationHavingOptions ? { having: literal(hydrationHavingOptions.sql) } : {}),
               attributes: hydrationProjectionOptions.attributes,
