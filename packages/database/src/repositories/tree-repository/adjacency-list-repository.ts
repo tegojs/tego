@@ -23,7 +23,7 @@ export class AdjacencyListRepository extends Repository {
     return `WITH RECURSIVE cte AS (
       SELECT ${q(targetKeyField)}, ${q(foreignKeyField)}
       FROM ${tableName}
-      WHERE ${q(targetKeyField)} IN (${nodeIds.join(',')})
+      WHERE ${q(targetKeyField)} IN (${nodeIds.map((id) => db.sequelize.escape(id)).join(',')})
       UNION ALL
       SELECT t.${q(targetKeyField)}, t.${q(foreignKeyField)}
       FROM ${tableName} AS t
@@ -94,18 +94,17 @@ export class AdjacencyListRepository extends Repository {
 
     const childInstances = await super.find(findChildrenOptions);
 
-    const nodeMap = {};
+    const nodeMap = new Map<string, any[]>();
 
     childInstances.forEach((node) => {
-      if (!nodeMap[`${node[foreignKey]}`]) {
-        nodeMap[`${node[foreignKey]}`] = [];
-      }
-
-      nodeMap[`${node[foreignKey]}`].push(node);
+      const key = String(node[foreignKey]);
+      const children = nodeMap.get(key) || [];
+      children.push(node);
+      nodeMap.set(key, children);
     });
 
     function buildTree(parentId) {
-      const children = nodeMap[parentId];
+      const children = nodeMap.get(String(parentId));
 
       if (!children) {
         return [];
@@ -175,7 +174,7 @@ export class AdjacencyListRepository extends Repository {
     return `
       WITH RECURSIVE cte AS (SELECT ${q(primaryKey)}, ${q(foreignKeyField)}, 1 AS level
                              FROM ${collection.quotedTableName()}
-                             WHERE ${q(foreignKeyField)} IN (${rootIds.join(',')})
+                             WHERE ${q(foreignKeyField)} IN (${rootIds.map((id) => this.database.sequelize.escape(id)).join(',')})
                              UNION ALL
                              SELECT t.${q(primaryKey)}, t.${q(foreignKeyField)}, cte.level + 1 AS level
                              FROM ${collection.quotedTableName()} t

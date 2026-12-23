@@ -1,8 +1,12 @@
 import crypto from 'node:crypto';
 
 import lodash from 'lodash';
+import { QueryTypes } from 'sequelize';
+import { AbstractQuery } from 'sequelize/lib/dialects/abstract/query';
 
 import Database from './database';
+import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './eager-loading/positional-replacements';
+import { ROOT_ELIGIBILITY_QUERY_CAPTURE, RootEligibilityQueryCapture } from './eager-loading/root-eligibility-query';
 import { IdentifierError } from './errors/identifier-error';
 
 export function md5(value: string) {
@@ -85,8 +89,123 @@ function patchDescribeTableQuery(queryGenerator) {
 }
 
 export function patchSequelizeQueryInterface(db: Database) {
+  const queryInterface = db.sequelize.getQueryInterface();
+  const select = queryInterface.select;
+  queryInterface.select = async function (model, tableName, options) {
+    let positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
+    const queryCapture = options?.[ROOT_ELIGIBILITY_QUERY_CAPTURE];
+    if (
+      !(positionalReplacements instanceof PositionalReplacements) &&
+      queryCapture instanceof RootEligibilityQueryCapture &&
+      Array.isArray(options.replacements)
+    ) {
+      // Finder hooks can introduce the first positional array after tree planning.
+      positionalReplacements = new PositionalReplacements(this.sequelize.dialect);
+    }
+    if (
+      !(positionalReplacements instanceof PositionalReplacements) &&
+      !(queryCapture instanceof RootEligibilityQueryCapture)
+    ) {
+      return select.call(this, model, tableName, options);
+    }
+    // Capture the same post-hook SQL used to select root IDs so later eligibility
+    // checks cannot silently revert a finder hook's include policy.
+    const queryOptions: any = { ...options, type: QueryTypes.SELECT, model };
+    if (positionalReplacements instanceof PositionalReplacements) {
+      Object.assign(queryOptions, positionalReplacements.normalize(queryOptions));
+    }
+    let eligibilitySql: string | undefined;
+    if (queryCapture instanceof RootEligibilityQueryCapture) {
+      const cloneIncludes = (includes: any[] = []) =>
+        includes.map((include) => ({
+          ...include,
+          ...(include.include ? { include: cloneIncludes(include.include) } : {}),
+          ...(include.through ? { through: { ...include.through } } : {}),
+        }));
+      const eligibilityQueryOptions = {
+        ...queryOptions,
+        include: cloneIncludes(queryOptions.include || []),
+      };
+      const primaryKey = queryOptions.model?.primaryKeyAttribute;
+      delete eligibilityQueryOptions.limit;
+      delete eligibilityQueryOptions.offset;
+      const fullEligibilitySql = this.queryGenerator
+        .selectQuery(tableName, eligibilityQueryOptions, model)
+        .replace(/;\s*$/, '');
+      if (primaryKey) {
+        const eligibilityAlias = this.queryGenerator.quoteIdentifier('_tego_root_eligibility');
+        const primaryKeyAlias = this.queryGenerator.quoteIdentifier(primaryKey);
+        eligibilitySql = `SELECT ${eligibilityAlias}.${primaryKeyAlias} FROM (${fullEligibilitySql}) AS ${eligibilityAlias}`;
+      } else {
+        eligibilitySql = fullEligibilitySql;
+      }
+    }
+    const sql = this.queryGenerator.selectQuery(tableName, queryOptions, model);
+    const resolved =
+      positionalReplacements instanceof PositionalReplacements
+        ? positionalReplacements.resolve(sql, options.replacements)
+        : { sql, replacements: queryOptions.replacements };
+    if (queryCapture instanceof RootEligibilityQueryCapture) {
+      const resolvedEligibility =
+        positionalReplacements instanceof PositionalReplacements
+          ? positionalReplacements.resolve(eligibilitySql!, queryOptions.replacements)
+          : { sql: eligibilitySql!, replacements: queryOptions.replacements };
+      const snapshotIncludes = (includes: any[] = []) =>
+        includes.map((include) => ({
+          association: include.association,
+          required: include.required,
+          where: include.where,
+          through: include.through ? { as: include.through.as, where: include.through.where } : undefined,
+          include: snapshotIncludes(include.include || []),
+        }));
+      queryCapture.query = {
+        sql: resolvedEligibility.sql.replace(/;\s*$/, ''),
+        replacements: resolvedEligibility.replacements,
+        sourceReplacements: queryOptions.replacements,
+        positionalReplacements,
+        bind: queryOptions.bind,
+        include: snapshotIncludes(queryOptions.include || []),
+      };
+    }
+    if (positionalReplacements instanceof PositionalReplacements) queryOptions.replacements = resolved.replacements;
+    delete queryOptions[ROOT_ELIGIBILITY_QUERY_CAPTURE];
+    // ID selection can omit parameters used only by the response projection.
+    // Keep the full values in the capture, but bind only this statement's references.
+    if (queryOptions.bind && !Array.isArray(queryOptions.bind)) {
+      const usedBinds = new Set<string>();
+      AbstractQuery.formatBindParameters(
+        resolved.sql,
+        queryOptions.bind,
+        this.sequelize.dialect.name,
+        (match, key, values) => {
+          if (values[key] === undefined) return undefined;
+          usedBinds.add(key);
+          return match;
+        },
+        { skipUnescape: true, skipValueReplace: true },
+      );
+      queryOptions.bind = lodash.pick(queryOptions.bind, [...usedBinds]);
+    } else if (Array.isArray(queryOptions.bind)) {
+      // Name the original slots so omitting $1 cannot renumber a retained $2.
+      const statementBinds: Record<string, unknown> = {};
+      [resolved.sql] = AbstractQuery.formatBindParameters(
+        resolved.sql,
+        queryOptions.bind,
+        this.sequelize.dialect.name,
+        (_match, key, values) => {
+          if (values[key] === undefined) return undefined;
+          const name = `tego_bind_${key}`;
+          statementBinds[name] = values[key];
+          return `$${name}`;
+        },
+        { skipUnescape: true, skipValueReplace: false },
+      );
+      queryOptions.bind = statementBinds;
+    }
+    return this.sequelize.query(resolved.sql, queryOptions);
+  };
+
   if (db.inDialect('postgres')) {
-    const queryInterface = db.sequelize.getQueryInterface();
     const commitTransaction = queryInterface.commitTransaction;
     queryInterface.commitTransaction = async function (transaction, options) {
       try {
