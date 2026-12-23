@@ -1,6 +1,6 @@
 {
   "name": "@tachybase/logger",
-  "version": "1.6.26",
+  "version": "1.6.27",
   "description": "logging library",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
