@@ -575,7 +575,16 @@ function projectionIncludes(attributes: unknown[], includes: IncludeType[], pare
     return [
       {
         ...include,
-        ...(include.include ? { include: nestedIncludes } : {}),
+        ...(include.include
+          ? {
+              // Required descendants constrain the retained relation's rows even
+              // when neither they nor their columns appear in the projection.
+              include: mergeInclude(
+                requiredIncludes(include.include) as IncludeType[],
+                nestedIncludes as IncludeType[],
+              ),
+            }
+          : {}),
       } as IncludeOptions,
     ];
   });
@@ -1100,6 +1109,13 @@ export class EagerLoadingTree {
               'tego_projection',
             );
             const hydrationWhere = literal(hydrationWhereOptions.sql);
+            const hydrationHavingOptions = hookQueryOptions.having
+              ? isolateQueryParameters(
+                  model,
+                  { ...resolvedHookQuery, sql: hookQueryOptions.having, bind: preparedHookOptions.bind },
+                  'tego_projection',
+                )
+              : undefined;
             const hydrationProjectionOptions = isolateProjectionBinds(model, finalProjection, preparedHookOptions.bind);
             // A grouped projection must retain the joins that define its input
             // rows, including joins not named directly by an aggregate expression.
@@ -1121,6 +1137,7 @@ export class EagerLoadingTree {
             const hydrationBind = {
               ...hydrationIncludesOptions.bind,
               ...hydrationWhereOptions.bind,
+              ...hydrationHavingOptions?.bind,
               ...(hydrationGroupOptions?.bind || {}),
               ...rootEligibility.bind,
               ...hydrationEligibility.bind,
@@ -1132,6 +1149,7 @@ export class EagerLoadingTree {
               transaction,
               include: hydrationIncludes,
               ...(hydrationGroupOptions ? { group: hydrationGroupOptions.attributes } : {}),
+              ...(hydrationHavingOptions ? { having: literal(hydrationHavingOptions.sql) } : {}),
               attributes: hydrationProjectionOptions.attributes,
               where: {
                 [Op.and]: [

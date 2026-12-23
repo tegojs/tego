@@ -699,6 +699,93 @@ describe('association visibility across query phases', () => {
     },
   );
 
+  it.each([true, undefined, false])(
+    'preserves nested projection visibility joins with required=%s',
+    async (required) => {
+      const { sources, visibilityLabels } = await setup();
+      await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+      const observedTargets: number[] = [];
+      sources.model.addHook('beforeFind', 'constrain-projected-target-owner', (options) => {
+        if (options.limit !== undefined) return;
+        options.include = [
+          {
+            association: 'targets',
+            required: true,
+            attributes: [],
+            where: { tenantId: 'A' },
+            include: [{ association: 'owner', required, attributes: [], where: { tenantId: 'A' } }],
+          },
+        ];
+        options.attributes = ['id', [Sequelize.col('targets.id'), 'hookTarget']];
+      });
+      sources.model.addHook('afterFind', 'observe-projected-target-owner', (rows, options) => {
+        if (options.limit === undefined && Array.isArray(rows)) {
+          observedTargets.push(...rows.map((row) => Number(row.get('hookTarget'))));
+        }
+      });
+
+      const rows = await sources.repository.find({
+        fields: ['id'],
+        include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+        limit: 1,
+      });
+
+      const targetId = required === false ? 1 : 3;
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(Number(rows[0].get('hookTarget'))).toBe(targetId);
+      expect(observedTargets).toEqual([targetId]);
+    },
+  );
+
+  it.each(['where', 'replacement', 'bind', 'positional'])(
+    'applies hydration hook HAVING %s conditions to returned groups and afterFind values',
+    async (parameterKind) => {
+      const { sources, visibilityNotes, visibilityLabels } = await setup();
+      await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+      const notes = await visibilityNotes.model.bulkCreate([
+        { tenantId: 'A', sourceId: 1 },
+        { tenantId: 'B', sourceId: 1 },
+      ]);
+      const permittedNoteId = Number(notes[1].get('id'));
+      const observedNotes: number[] = [];
+      sources.model.addHook('beforeFind', 'constrain-hydration-groups', (options) => {
+        if (options.limit !== undefined) return;
+        options.include = [{ association: 'notes', required: true, attributes: [] }];
+        options.attributes = ['id', [Sequelize.fn('MIN', Sequelize.col('notes.id')), 'hookNote']];
+        options.group = ['sources.id', 'notes.tenantId'];
+        if (parameterKind === 'where') {
+          options.having = Sequelize.where(Sequelize.fn('MIN', Sequelize.col('notes.id')), permittedNoteId);
+        } else if (parameterKind === 'replacement') {
+          options.having = Sequelize.literal('MIN("notes"."id") = :visibleNote');
+          options.replacements = { visibleNote: permittedNoteId };
+        } else if (parameterKind === 'bind') {
+          options.having = Sequelize.literal('MIN("notes"."id") = $visibleNote');
+          options.bind = { ...options.bind, visibleNote: permittedNoteId };
+        } else {
+          options.having = Sequelize.literal('MIN("notes"."id") = ?');
+          options.replacements = [permittedNoteId];
+        }
+      });
+      sources.model.addHook('afterFind', 'observe-hydration-groups', (rows, options) => {
+        if (options.limit === undefined && Array.isArray(rows)) {
+          observedNotes.push(...rows.map((row) => Number(row.get('hookNote'))));
+        }
+      });
+
+      const rows = await sources.repository.find({
+        fields: ['id'],
+        include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+        limit: 1,
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(Number(rows[0].get('hookNote'))).toBe(permittedNoteId);
+      expect(observedNotes).toEqual([permittedNoteId]);
+    },
+  );
+
   it('projects a mapped primary key for narrowed hydration eligibility hooks', async () => {
     const { sources, visibilityNotes } = await setup(true);
     await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });
