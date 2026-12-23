@@ -37,7 +37,7 @@
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
   "dependencies": {
-    "@formulajs/formulajs": "4.5.3",
+    "@formulajs/formulajs": "4.6.1",
     "@tachybase/utils": "workspace:*",
     "lodash": "4.17.21",
     "mathjs": "15.2.0"
