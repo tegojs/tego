@@ -652,6 +652,53 @@ describe('association visibility across query phases', () => {
     },
   );
 
+  it.each(['where', 'replacement', 'bind', 'positional'])(
+    'applies hydration hook %s conditions to the joined rows supplying projected values',
+    async (parameterKind) => {
+      const { sources, visibilityNotes, visibilityLabels } = await setup();
+      await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+      await visibilityNotes.model.bulkCreate([
+        { tenantId: 'A', sourceId: 1 },
+        { tenantId: 'B', sourceId: 1 },
+      ]);
+      sources.model.addHook('beforeFind', 'restrict-projected-notes', (options) => {
+        if (options.limit !== undefined) return;
+        options.include = [
+          { association: 'notes', required: false, attributes: [] },
+          { association: 'target', required: false, attributes: [] },
+        ];
+        let predicate;
+        if (parameterKind === 'where') {
+          predicate = { '$notes.tenantId$': 'B' };
+        } else if (parameterKind === 'replacement') {
+          predicate = Sequelize.literal('"notes"."tenantId" = :visibleTenant');
+          options.replacements = { visibleTenant: 'B' };
+        } else if (parameterKind === 'bind') {
+          predicate = Sequelize.literal('"notes"."tenantId" = $visibleTenant');
+          options.bind = { ...(options.bind || {}), visibleTenant: 'B' };
+        } else {
+          predicate = Sequelize.literal('"notes"."tenantId" = ?');
+          options.replacements = ['B'];
+        }
+        options.where = { [Op.and]: [options.where, { '$target.tenantId$': 'A' }, predicate] };
+        options.attributes = [
+          ...(Array.isArray(options.attributes) ? options.attributes : []),
+          [Sequelize.col('notes.tenantId'), 'hookTenant'],
+        ];
+      });
+
+      const rows = await sources.repository.find({
+        fields: ['id', 'name'],
+        include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+        sort: ['id'],
+        limit: 1,
+      });
+
+      expect(rows.map((row) => row.id)).toEqual([1]);
+      expect(rows[0].get('hookTenant')).toBe('B');
+    },
+  );
+
   it('projects a mapped primary key for narrowed hydration eligibility hooks', async () => {
     const { sources, visibilityNotes } = await setup(true);
     await visibilityNotes.model.create({ tenantId: 'A', sourceId: 1 });

@@ -1092,13 +1092,21 @@ export class EagerLoadingTree {
             const alias = generator.quoteIdentifier('_tego_hydration_eligibility');
             const key = generator.quoteIdentifier(primaryKey);
             const hydrationSql = `SELECT ${alias}.${key} FROM (${hydrationEligibility.sql}) AS ${alias}`;
+            // Eligibility selects roots; replay the same WHERE on the joins that
+            // supply returned values so a different related row cannot satisfy them.
+            const hydrationWhereOptions = isolateQueryParameters(
+              model,
+              { ...resolvedHookQuery, sql: hookQueryOptions.where || '1=1', bind: preparedHookOptions.bind },
+              'tego_projection',
+            );
+            const hydrationWhere = literal(hydrationWhereOptions.sql);
             const hydrationProjectionOptions = isolateProjectionBinds(model, finalProjection, preparedHookOptions.bind);
             // A grouped projection must retain the joins that define its input
             // rows, including joins not named directly by an aggregate expression.
             const requestedHydrationIncludes = preparedHookOptions.group
               ? preparedHookOptions.include || []
               : projectionIncludes(
-                  hydrationProjection,
+                  [...hydrationProjection, hydrationWhere],
                   lodash.castArray(preparedHookOptions.include || []) as IncludeType[],
                 );
             const hydrationIncludesOptions = isolateProjectionBinds(
@@ -1112,6 +1120,7 @@ export class EagerLoadingTree {
               : undefined;
             const hydrationBind = {
               ...hydrationIncludesOptions.bind,
+              ...hydrationWhereOptions.bind,
               ...(hydrationGroupOptions?.bind || {}),
               ...rootEligibility.bind,
               ...hydrationEligibility.bind,
@@ -1125,7 +1134,11 @@ export class EagerLoadingTree {
               ...(hydrationGroupOptions ? { group: hydrationGroupOptions.attributes } : {}),
               attributes: hydrationProjectionOptions.attributes,
               where: {
-                [Op.and]: [eligibilityWhere, { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } }],
+                [Op.and]: [
+                  eligibilityWhere,
+                  { [primaryKey]: { [Op.in]: literal(`(${hydrationSql})`) } },
+                  hydrationWhere,
+                ],
               },
               bind: Object.keys(hydrationBind).length ? hydrationBind : undefined,
               ...(preparedHookOptions.replacements === undefined
