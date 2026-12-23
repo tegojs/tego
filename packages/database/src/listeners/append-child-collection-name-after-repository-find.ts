@@ -5,7 +5,12 @@ const setRowAttribute = (row, attribute, value) => {
     row.set(attribute, value, { raw: true });
   }
 
-  row[attribute] = value;
+  Object.defineProperty(row, attribute, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
 };
 
 export const appendChildCollectionNameAfterRepositoryFind = (db: Database) => {
