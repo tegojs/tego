@@ -705,17 +705,19 @@ export class EagerLoadingTree {
     db: Database;
   }): EagerLoadingTree {
     const { model, db } = options;
-    const positionalReplacements = Array.isArray(options.rootQueryOptions?.replacements)
+    // Internal eager-loading queries need model instances to assemble associations.
+    const queryOptions = lodash.omit(options.rootQueryOptions, ['raw']);
+    const positionalReplacements = Array.isArray(queryOptions.replacements)
       ? new PositionalReplacements(model.sequelize.dialect)
       : undefined;
     const rootQueryOptions = positionalReplacements
       ? positionalReplacements.normalize({
-          ...options.rootQueryOptions,
+          ...queryOptions,
           attributes: options.rootAttributes,
           order: options.rootOrder,
           include: options.includeOption,
         })
-      : options.rootQueryOptions;
+      : queryOptions;
     const rootAttributes = positionalReplacements ? rootQueryOptions.attributes : options.rootAttributes;
     const includeOption = positionalReplacements ? rootQueryOptions.include : options.includeOption;
     if (positionalReplacements) rootQueryOptions[POSITIONAL_REPLACEMENTS] = positionalReplacements;

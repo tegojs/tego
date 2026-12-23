@@ -80,6 +80,53 @@ describe('association visibility across query phases', () => {
     return { sources, targets, visibilityNotes, visibilityLabels };
   }
 
+  it.each(['target', 'targets'])('supports raw reads with trusted %s visibility', async (association) => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      raw: true,
+      appends: [association],
+      include: [{ association, where: { tenantId: 'A' }, required: true }],
+      sort: ['id'],
+    });
+    const data = rows.map((row) => row.toJSON?.() || row);
+
+    expect(data.map((row) => row.id)).toEqual([1, 3]);
+    expect(
+      data.map((row) => (association === 'target' ? row.target.id : row.targets.map((target) => target.id))),
+    ).toEqual(
+      association === 'target'
+        ? [1, 3]
+        : [
+            [1, 3],
+            [1, 3],
+          ],
+    );
+  });
+
+  it('serializes target collection metadata on raw eager-loading reads', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      raw: true,
+      targetCollection: sources.name,
+      appends: ['target'],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows[0].__collection).toBe(sources.name);
+    expect(rows[0].__schemaName).toBe(sources.collectionSchema());
+    expect(rows[0].__tableName).toBe(sources.model.tableName);
+    expect(rows[0].toJSON()).toMatchObject({ __collection: sources.name });
+  });
+
+  it('preserves source membership in raw many-to-many relation reads', async () => {
+    await setup();
+    const repository = db.getRepository('sources.targets', 2);
+    const rows = await repository.find({ raw: true });
+
+    expect(rows.map((row) => (row.toJSON?.() || row).id)).toEqual([2]);
+  });
+
   it.each(['target', 'targets'])(
     'preserves optional %s filters and nested visibility during paging',
     async (association) => {
