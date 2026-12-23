@@ -622,6 +622,7 @@ describe('association visibility across query phases', () => {
       include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
       sort: ['id'],
       limit: 1,
+      replacements: [],
     });
 
     expect(rows.map((row) => row.id)).toEqual([1]);

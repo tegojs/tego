@@ -1095,6 +1095,16 @@ export class EagerLoadingTree {
             const hydrationWindow: Pick<FindOptions, 'order' | 'limit' | 'offset' | 'subQuery'> = hasHydrationWindow
               ? lodash.pick(preparedHookOptions, ['order', 'limit', 'offset', 'subQuery'])
               : {};
+            if (hasHydrationWindow && positionalReplacements instanceof PositionalReplacements) {
+              // Resolve every slot before stripping the window; order-only parameters
+              // must keep their position after projection parameters are cached.
+              const completeHookOptions = { ...preparedHookOptions, attributes: hydrationProjection };
+              Utils.mapFinderOptions(completeHookOptions, model);
+              positionalReplacements.resolve(
+                generator.selectQuery(model.getTableName(), completeHookOptions, model),
+                preparedHookOptions.replacements,
+              );
+            }
             const hookQueryOptions = {
               ...preparedHookOptions,
               attributes: hydrationProjection,
