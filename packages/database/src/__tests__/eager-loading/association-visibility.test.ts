@@ -103,6 +103,19 @@ describe('association visibility across query phases', () => {
     );
   });
 
+  it('serializes target collection metadata on raw eager-loading reads', async () => {
+    const { sources } = await setup();
+    const rows = await sources.repository.find({
+      raw: true,
+      targetCollection: sources.name,
+      appends: ['target'],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows[0].toJSON()).toMatchObject({ __collection: sources.name });
+  });
+
   it('preserves source membership in raw many-to-many relation reads', async () => {
     await setup();
     const repository = db.getRepository('sources.targets', 2);
