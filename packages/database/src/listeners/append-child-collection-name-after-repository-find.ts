@@ -3,9 +3,9 @@ import Database from '../database';
 const setRowAttribute = (row, attribute, value) => {
   if (typeof row.set === 'function') {
     row.set(attribute, value, { raw: true });
-  } else {
-    row[attribute] = value;
   }
+
+  row[attribute] = value;
 };
 
 export const appendChildCollectionNameAfterRepositoryFind = (db: Database) => {

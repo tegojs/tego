@@ -113,6 +113,9 @@ describe('association visibility across query phases', () => {
       limit: 1,
     });
 
+    expect(rows[0].__collection).toBe(sources.name);
+    expect(rows[0].__schemaName).toBe(sources.collectionSchema());
+    expect(rows[0].__tableName).toBe(sources.model.tableName);
     expect(rows[0].toJSON()).toMatchObject({ __collection: sources.name });
   });
 
