@@ -598,6 +598,95 @@ describe('association visibility across query phases', () => {
     expect(observedNotes).toEqual([permittedNoteId]);
   });
 
+  it('keeps positional projection and grouped order slots in statement order', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+    const notes = await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 1 },
+    ]);
+    const preferredNoteId = Number(notes[1].get('id'));
+    sources.model.addHook('beforeFind', 'group-positional-projection-order', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', required: true, attributes: [] }];
+      options.attributes = ['id', [Sequelize.literal('?'), 'label'], [Sequelize.col('notes.id'), 'hookNote']];
+      options.group = ['sources.id', 'notes.id'];
+      options.order = [[Sequelize.literal('CASE WHEN "notes"."id" = ? THEN 0 ELSE 1 END'), 'ASC']];
+      options.limit = 1;
+      options.subQuery = false;
+      options.replacements = ['label', preferredNoteId];
+    });
+
+    const rows = await sources.repository.find({
+      fields: ['id'],
+      include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(rows[0].get('label')).toBe('label');
+    expect(Number(rows[0].get('hookNote'))).toBe(preferredNoteId);
+  });
+  it('replays an ungrouped joined-row hydration window', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityLabels.model.create({ tenantId: 'A', sourceId: 1 });
+    const notes = await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 1 },
+    ]);
+    const expectedNoteId = Number(notes[1].get('id'));
+    sources.model.addHook('beforeFind', 'ungrouped-window-hydration', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', required: true, attributes: [] }];
+      options.attributes = ['id', [Sequelize.col('notes.id'), 'hookNote']];
+      options.order = [[Sequelize.col('notes.id'), 'ASC']];
+      options.offset = 1;
+      options.limit = 1;
+      options.subQuery = false;
+    });
+
+    const rows = await sources.repository.find({
+      fields: ['id'],
+      include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 1,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([1]);
+    expect(Number(rows[0].get('hookNote'))).toBe(expectedNoteId);
+  });
+  it('applies an ungrouped joined-row window across selected roots', async () => {
+    const { sources, visibilityNotes, visibilityLabels } = await setup();
+    await visibilityLabels.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'A', sourceId: 3 },
+    ]);
+    const notes = await visibilityNotes.model.bulkCreate([
+      { tenantId: 'A', sourceId: 1 },
+      { tenantId: 'B', sourceId: 3 },
+    ]);
+    const expectedNoteId = Number(notes[1].get('id'));
+    sources.model.addHook('beforeFind', 'ungrouped-window-across-roots', (options) => {
+      if (options.limit !== undefined) return;
+      options.include = [{ association: 'notes', required: true, attributes: [] }];
+      options.attributes = ['id', [Sequelize.col('notes.id'), 'hookNote']];
+      options.order = [[Sequelize.col('notes.id'), 'ASC']];
+      options.offset = 1;
+      options.limit = 1;
+      options.subQuery = false;
+    });
+
+    const rows = await sources.repository.find({
+      fields: ['id'],
+      include: [{ association: 'labels', required: true, where: { tenantId: 'A' } }],
+      sort: ['id'],
+      limit: 2,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([3]);
+    expect(Number(rows[0].get('hookNote'))).toBe(expectedNoteId);
+  });
   it('applies grouped hydration offsets once across selected roots', async () => {
     const { sources, visibilityNotes, visibilityLabels } = await setup();
     await visibilityLabels.model.bulkCreate([

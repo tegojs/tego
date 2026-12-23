@@ -1086,16 +1086,19 @@ export class EagerLoadingTree {
             for (const attribute of internalAttributes) {
               if (!finalProjection.includes(attribute)) finalProjection.push(attribute);
             }
-            // Apply a grouped window only to the query returning its values;
-            // reducing a window to root keys loses which groups were permitted.
-            const hydrationWindow: Pick<FindOptions, 'order' | 'limit' | 'offset' | 'subQuery'> =
-              preparedHookOptions.group
-                ? lodash.pick(preparedHookOptions, ['order', 'limit', 'offset', 'subQuery'])
-                : {};
+            // Apply a hook window only to the query returning its values;
+            // reducing a window to root keys loses which joined rows were permitted.
+            const hasHydrationWindow =
+              preparedHookOptions.group ||
+              preparedHookOptions.limit !== undefined ||
+              preparedHookOptions.offset !== undefined;
+            const hydrationWindow: Pick<FindOptions, 'order' | 'limit' | 'offset' | 'subQuery'> = hasHydrationWindow
+              ? lodash.pick(preparedHookOptions, ['order', 'limit', 'offset', 'subQuery'])
+              : {};
             const hookQueryOptions = {
               ...preparedHookOptions,
               attributes: hydrationProjection,
-              ...(preparedHookOptions.group ? { order: undefined, limit: undefined, offset: undefined } : {}),
+              ...(hasHydrationWindow ? { order: undefined, limit: undefined, offset: undefined } : {}),
             };
             Utils.mapFinderOptions(hookQueryOptions, model);
             const hookSql = generator.selectQuery(model.getTableName(), hookQueryOptions, model);
