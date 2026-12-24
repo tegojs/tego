@@ -7,18 +7,12 @@ import fg from 'fast-glob';
 import { build as tsupBuild } from 'tsup';
 
 import { globExcludeFiles } from './constant';
+import { createExternal } from './external';
 import { PkgLog, UserConfig } from './utils';
 
 export async function buildClient(cwd: string, userConfig: UserConfig, sourcemap: boolean = false, log: PkgLog) {
   log('build client');
-  const cwdWin = cwd.replaceAll(/\\/g, '/');
-  const cwdUnix = cwd.replaceAll(/\//g, '\\');
-  const external = function (id: string) {
-    if (id.startsWith('.') || id.startsWith(cwdUnix) || id.startsWith(cwdWin)) {
-      return false;
-    }
-    return true;
-  };
+  const external = createExternal(cwd);
   await buildClientEsm(cwd, userConfig, sourcemap, external, log);
   await buildLocale(cwd, userConfig, log);
 }

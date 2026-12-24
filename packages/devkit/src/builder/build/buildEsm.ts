@@ -4,6 +4,7 @@ import path from 'node:path';
 import fg from 'fast-glob';
 import { build as viteBuild } from 'vite';
 
+import { createExternal } from './external';
 import { PkgLog, UserConfig } from './utils';
 
 const require = createRequire(import.meta.url);
@@ -45,14 +46,7 @@ function build(
   fileName: string = 'index',
   emptyOutDir: boolean = true,
 ) {
-  const cwdWin = cwd.replaceAll(/\\/g, '/');
-  const cwdUnix = cwd.replaceAll(/\//g, '\\');
-  const external = function (id: string) {
-    if (id.startsWith('.') || id.startsWith(cwdUnix) || id.startsWith(cwdWin)) {
-      return false;
-    }
-    return true;
-  };
+  const external = createExternal(cwd);
   return viteBuild(
     userConfig.modifyViteConfig({
       mode: process.env.NODE_ENV || 'production',

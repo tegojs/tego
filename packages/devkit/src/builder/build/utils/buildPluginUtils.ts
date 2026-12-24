@@ -59,7 +59,7 @@ export function getPackagesFromFiles(files: string[]): string[] {
     ])
     .flat()
     .map(getPackageNameFromString)
-    .filter(Boolean)
+    .filter((packageName): packageName is string => packageName !== null)
     .filter(isNotBuiltinModule);
 
   return [...new Set(packageNames)];

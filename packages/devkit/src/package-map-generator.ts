@@ -9,6 +9,14 @@ const { version } = require('../package.json');
 
 const ProjectRoot = process.cwd();
 
+type PackagePath = [string, string];
+
+type PluginInfo = {
+  exportStatement: string;
+  pluginFileName: string;
+  packageJsonName: string;
+};
+
 export function getUmiConfig() {
   const { APP_PORT, API_BASE_URL, APP_PUBLIC_PATH } = process.env;
   const API_BASE_PATH = process.env.API_BASE_PATH || '/api/';
@@ -35,7 +43,7 @@ export function getUmiConfig() {
   }
 
   return {
-    alias: getPackagePaths().reduce((memo, item) => {
+    alias: getPackagePaths().reduce<Record<string, string>>((memo, item) => {
       memo[item[0]] = item[1];
       return memo;
     }, {}),
@@ -75,7 +83,7 @@ function getTsconfigPaths() {
 
 function getPackagePaths() {
   const paths = getTsconfigPaths();
-  const pkgs = [];
+  const pkgs: PackagePath[] = [];
   for (const key in paths) {
     if (Object.hasOwnProperty.call(paths, key)) {
       for (let dir of paths[key]) {
@@ -90,7 +98,10 @@ function getPackagePaths() {
                 .split(sep)
                 .join('/');
               const match = re.exec(p);
-              pkgs.push([key.replace('*', match?.[1]), dirname]);
+              if (!match?.[1]) {
+                continue;
+              }
+              pkgs.push([key.replace('*', match[1]), dirname]);
             }
           }
         } else {
@@ -103,7 +114,7 @@ function getPackagePaths() {
   return pkgs;
 }
 
-export function resolveTachybasePackagesAlias(config) {
+export function resolveTachybasePackagesAlias(config: any) {
   const pkgs = getPackagePaths();
   for (const [pkg, dir] of pkgs) {
     config.module.rules.get('ts-in-node_modules').include.add(dir);
@@ -111,14 +122,16 @@ export function resolveTachybasePackagesAlias(config) {
   }
 }
 
-function getNodeModulesPath(packageDir) {
+function getNodeModulesPath(packageDir: string) {
   const node_modules_dir = join(ProjectRoot, 'node_modules');
   return join(node_modules_dir, packageDir);
 }
 export class IndexGenerator {
   tachybaseDir = getNodeModulesPath('@tachybase');
+  outputPath: string;
+  pluginsPath: string[];
 
-  constructor(outputPath, pluginsPath) {
+  constructor(outputPath: string, pluginsPath: string[]) {
     this.outputPath = outputPath;
     this.pluginsPath = pluginsPath;
   }
@@ -187,7 +200,7 @@ export default function devDynamicImport(packageName: string): Promise<any> {
     // index.ts
     writeFileSync(this.indexPath, this.indexContent);
     // packageMap.json
-    const packageMapContent = pluginInfos.reduce((memo, item) => {
+    const packageMapContent = pluginInfos.reduce<Record<string, string>>((memo, item) => {
       memo[item.packageJsonName] = item.pluginFileName + '.ts';
       return memo;
     }, {});
@@ -200,7 +213,7 @@ export default function devDynamicImport(packageName: string): Promise<any> {
     });
   }
 
-  getContent(pluginsPath) {
+  getContent(pluginsPath: string): PluginInfo[] {
     const pluginFolders = fastGlob.sync(['plugin-*/package.json', 'module-*/package.json'], {
       cwd: pluginsPath,
       onlyFiles: true,
