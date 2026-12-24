@@ -39,9 +39,12 @@ const run = async () => {
 };
 
 // default action
-program.allowUnknownOption().action(async () => {
-  await run();
-});
+program
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .action(async () => {
+    await run();
+  });
 
 program
   .command('init')
