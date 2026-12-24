@@ -276,7 +276,7 @@ importers:
         version: 2.5.1
       dayjs:
         specifier: 1.11.13
-        version: 1.11.23
+        version: 1.11.13
       prop-types:
         specifier: ^15.8.1
         version: 15.8.1
@@ -301,7 +301,7 @@ importers:
         version: 9.5.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       rc-picker:
         specifier: 4.11.3
-        version: 4.11.3(date-fns@3.6.0)(dayjs@1.11.23)(luxon@3.7.2)(moment@2.31.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 4.11.3(date-fns@3.6.0)(dayjs@1.11.13)(luxon@3.7.2)(moment@2.31.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       rc-tree-select:
         specifier: 5.27.0
         version: 5.27.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -370,7 +370,7 @@ importers:
         version: 5.10.7
       dayjs:
         specifier: 1.11.13
-        version: 1.11.23
+        version: 1.11.13
       decompress:
         specifier: 4.2.1
         version: 4.2.1
@@ -528,7 +528,7 @@ importers:
         version: 6.0.1
       dayjs:
         specifier: 1.11.13
-        version: 1.11.23
+        version: 1.11.13
       debug:
         specifier: 4.4.3
         version: 4.4.3
@@ -621,8 +621,8 @@ importers:
         specifier: ^2.5.7
         version: 2.5.7
       '@umijs/utils':
-        specifier: ^4.7.37
-        version: 4.7.37
+        specifier: ^4.7.48
+        version: 4.7.48
       '@vercel/ncc':
         specifier: ^0.45.0
         version: 0.45.0
@@ -984,7 +984,7 @@ importers:
         version: 15.1.0
       dayjs:
         specifier: 1.11.13
-        version: 1.11.23
+        version: 1.11.13
       dotenv:
         specifier: 18.0.10
         version: 18.0.10
@@ -1147,7 +1147,7 @@ importers:
         version: 1.1.4
       dayjs:
         specifier: 1.11.13
-        version: 1.11.23
+        version: 1.11.13
       dedupe:
         specifier: ^3.0.3
         version: 3.0.3
@@ -4344,8 +4344,8 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
-  '@umijs/utils@4.7.37':
-    resolution: {integrity: sha512-zLVqNrPyCeidp6VP30ZzHDGgnChKGhqT3nKyDtb+KeGyyNxtN+z/tIs24ALq1m7xmzWQoGfu0Irpl87I2TJRDw==}
+  '@umijs/utils@4.7.48':
+    resolution: {integrity: sha512-5zsOUVFkyrKfP9EV8hrrd3tahkwWIeotRvu72qEEY9zGpIUnKTBVuTw0N7ODrjd4GMk+Jqi9DbO3xuCagn3ANg==}
 
   '@vercel/ncc@0.45.0':
     resolution: {integrity: sha512-8zPi1yO2mHpoKTD+e+Bf0ZT3e+sWHSOyGapm9s7b5R0gxJi3CiFTqmeQiMEyu6ejrz2s09M8JkEoUaTWjBJPQQ==}
@@ -5277,9 +5277,6 @@ packages:
 
   dayjs@1.11.13:
     resolution: {integrity: sha512-oaMBel6gjolK862uaPQOVTA7q3TZhuSvuMQAAglQDOWYO9A91IrAOUJEyKVlqJlHE0vq5p5UXxzdPfMH/x6xNg==}
-
-  dayjs@1.11.23:
-    resolution: {integrity: sha512-QDTCU0M0MxR3hQfnlDJfwekQiaanm1ubOD231u73WBckQ/fsamwRLiE2GBz6D3a/xF1NgfiDLJjXBa1hYOYTtQ==}
 
   debug@2.6.9:
     resolution: {integrity: sha512-bC7ElrdJaJnPbAP+1EotYvqZsb3ecl5wi6Bfi6BJTUcNowp6cvspg0jXznRTKDjm/E7AdgFBVeAPVMNcKGsHMA==}
@@ -13069,7 +13066,7 @@ snapshots:
     dependencies:
       '@types/node': 20.17.10
 
-  '@umijs/utils@4.7.37':
+  '@umijs/utils@4.7.48':
     dependencies:
       chokidar: 3.5.3
       pino: 7.11.0
@@ -14147,8 +14144,6 @@ snapshots:
     optional: true
 
   dayjs@1.11.13: {}
-
-  dayjs@1.11.23: {}
 
   debug@2.6.9:
     dependencies:
@@ -17017,7 +17012,7 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  rc-picker@4.11.3(date-fns@3.6.0)(dayjs@1.11.23)(luxon@3.7.2)(moment@2.31.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  rc-picker@4.11.3(date-fns@3.6.0)(dayjs@1.11.13)(luxon@3.7.2)(moment@2.31.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
       '@babel/runtime': 7.28.2
       '@rc-component/trigger': 2.3.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -17029,7 +17024,7 @@ snapshots:
       react-dom: 18.3.1(react@18.3.1)
     optionalDependencies:
       date-fns: 3.6.0
-      dayjs: 1.11.23
+      dayjs: 1.11.13
       luxon: 3.7.2
       moment: 2.31.0
 
