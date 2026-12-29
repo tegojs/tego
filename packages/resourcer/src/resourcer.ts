@@ -7,7 +7,7 @@ import { pathToRegexp } from 'path-to-regexp';
 
 import Action, { ActionName } from './action';
 import Resource, { ResourceOptions } from './resource';
-import { getNameByParams, ParsedParams, parseQuery, parseRequest } from './utils';
+import { getNameByParams, ParsedParams, parseQuery, parseRequest, QueryParseError } from './utils';
 
 export interface ResourcerContext {
   resourcer?: Resourcer;
@@ -400,6 +400,9 @@ export class Resourcer {
         }
         return compose(ctx.action.getHandlers())(ctx, next);
       } catch (error) {
+        if (error instanceof QueryParseError) {
+          throw error;
+        }
         console.error(error);
         return next();
       }

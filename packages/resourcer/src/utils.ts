@@ -190,25 +190,42 @@ export function parseRequest(request: ParseRequest, options: ParseOptions = {}):
   return params;
 }
 
+const QUERY_PARAMETER_LIMIT = 1000;
+
+export class QueryParseError extends Error {
+  readonly status = 400;
+  readonly expose = true;
+
+  constructor(cause: unknown) {
+    super('Invalid query parameters', { cause });
+  }
+}
+
 export function parseQuery(input: string): any {
-  // 自带 query 处理的不太给力，需要用 qs 转一下
-  const query = qs.parse(input, {
-    // 原始 query string 中如果一个键连等号“=”都没有可以被认为是 null 类型
-    strictNullHandling: true,
-    // 逗号分隔转换为数组
-    // comma: true,
-  });
-  // filter 支持 json string
-  if (typeof query.filter === 'string') {
-    query.filter = JSON.parse(query.filter);
-  }
+  try {
+    const query = qs.parse(input, {
+      // Keep lists as arrays within the existing total parameter budget; never truncate a trailing filter.
+      // 在现有参数总量限制内保留列表数组，超限时不得截断末尾过滤条件。
+      arrayLimit: QUERY_PARAMETER_LIMIT,
+      parameterLimit: QUERY_PARAMETER_LIMIT,
+      throwOnLimitExceeded: true,
+      // 原始 query string 中如果一个键连等号“=”都没有可以被认为是 null 类型
+      strictNullHandling: true,
+    });
+    // filter 支持 json string
+    if (typeof query.filter === 'string') {
+      query.filter = JSON.parse(query.filter);
+    }
 
-  // search 支持 json string
-  if (typeof query.search === 'string') {
-    query.search = JSON.parse(query.search);
-  }
+    // search 支持 json string
+    if (typeof query.search === 'string') {
+      query.search = JSON.parse(query.search);
+    }
 
-  return query;
+    return query;
+  } catch (error) {
+    throw new QueryParseError(error);
+  }
 }
 
 export function parseFields(fields: any) {
