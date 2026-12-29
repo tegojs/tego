@@ -2413,25 +2413,282 @@ describe('association visibility across query phases', () => {
     expect(() => JSON.stringify(rows)).not.toThrow();
   });
 
-  it('bounds recursive association query depth', async () => {
+  it.each([
+    { length: 103, mappedKeys: false },
+    { length: 256, mappedKeys: true },
+    { length: 603, mappedKeys: false },
+  ])(
+    'loads all ancestors in an acyclic chain of $length records (mapped=$mappedKeys)',
+    async ({ length, mappedKeys }) => {
+      const categories = db.collection({
+        name: 'deepCategories',
+        autoGenId: !mappedKeys,
+        fields: [
+          ...(mappedKeys
+            ? [
+                { type: 'bigInt', name: 'id', primaryKey: true, field: 'category_pk' },
+                { type: 'bigInt', name: 'parentId', field: 'parent_fk' },
+              ]
+            : []),
+          { type: 'belongsTo', name: 'parent', target: 'deepCategories', foreignKey: 'parentId' },
+        ],
+      });
+      await db.sync();
+      const rows = Array.from({ length }, (_, index) => ({
+        id: index + 1,
+        parentId: index === 0 ? null : index,
+      }));
+      await categories.model.bulkCreate(rows);
+      const queries: string[] = [];
+      db.sequelize.options.logging = (sql) => queries.push(sql);
+
+      const leaf = await categories.repository.findOne({
+        filterByTk: length,
+        appends: ['parent(recursively=true)'],
+      });
+
+      const ancestors: number[] = [];
+      for (let parent = leaf.get('parent'); parent; parent = parent.get('parent')) ancestors.push(parent.id);
+      expect(ancestors).toEqual(Array.from({ length: length - 1 }, (_, index) => length - 1 - index));
+      expect(queries.length).toBeLessThan(10);
+    },
+  );
+
+  it('stops at a hidden ancestor beyond the old depth limit', async () => {
     const categories = db.collection({
-      name: 'deepCategories',
-      fields: [{ type: 'belongsTo', name: 'parent', target: 'deepCategories', foreignKey: 'parentId' }],
+      name: 'deepFilteredCategories',
+      fields: [
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'parent', target: 'deepFilteredCategories', foreignKey: 'parentId' },
+      ],
     });
     await db.sync();
-    const rows = Array.from({ length: 103 }, (_, index) => ({
-      id: index + 1,
-      parentId: index === 0 ? null : index,
-    }));
-    await categories.model.bulkCreate(rows);
+    await categories.model.bulkCreate(
+      Array.from({ length: 106 }, (_, index) => ({
+        id: index + 1,
+        parentId: index === 0 ? null : index,
+        tenantId: index === 1 ? 'B' : 'A',
+      })),
+    );
+    const loadedIds: number[] = [];
+    categories.model.addHook('afterFind', (rows) => {
+      if (Array.isArray(rows)) loadedIds.push(...rows.map((row) => row.id));
+    });
 
-    await expect(
-      categories.repository.findOne({
-        filterByTk: 103,
-        appends: ['parent(recursively=true)'],
-      }),
-    ).rejects.toThrow(/exceeded 100 levels/);
+    const leaf = await categories.repository.findOne({
+      filterByTk: 106,
+      appends: ['parent(recursively=true)'],
+      include: [
+        { association: 'parent', required: false, where: { tenantId: 'A' }, options: { recursively: true } },
+      ] as any,
+    });
+
+    const ancestors: number[] = [];
+    for (let parent = leaf.get('parent'); parent; parent = parent.get('parent')) ancestors.push(parent.id);
+    expect(ancestors).toEqual(Array.from({ length: 103 }, (_, index) => 105 - index));
+    expect(loadedIds).not.toContain(1);
+    expect(loadedIds).not.toContain(2);
   });
+
+  it('stops at finder-hook-hidden ancestors before notifying afterFind', async () => {
+    const categories = db.collection({
+      name: 'hookFilteredCategories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'hookFilteredCategories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    await categories.model.bulkCreate(
+      Array.from({ length: 5 }, (_, index) => ({ id: index + 1, parentId: index === 0 ? null : index })),
+    );
+    categories.model.addHook('beforeFind', (options) => {
+      options.where = { [Op.and]: [options.where || {}, { id: { [Op.ne]: 3 } }] };
+    });
+    const loadedIds: number[] = [];
+    categories.model.addHook('afterFind', (rows) => {
+      if (Array.isArray(rows)) loadedIds.push(...rows.map((row) => row.id));
+    });
+
+    const leaf = await categories.repository.findOne({ filterByTk: 5, appends: ['parent(recursively=true)'] });
+
+    expect(leaf.parent.id).toBe(4);
+    expect(leaf.parent.parent ?? null).toBeNull();
+    expect(loadedIds).not.toContain(1);
+    expect(loadedIds).not.toContain(2);
+    expect(loadedIds).not.toContain(3);
+  });
+
+  it('loads a shared ancestor once across recursive branches', async () => {
+    const categories = db.collection({
+      name: 'branchCategories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'branchCategories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    await categories.model.bulkCreate([
+      { id: 1 },
+      { id: 2, parentId: 1 },
+      { id: 3, parentId: 2 },
+      { id: 4, parentId: 2 },
+      { id: 5, parentId: 3 },
+      { id: 6, parentId: 4 },
+    ]);
+    const loadedIds: number[] = [];
+    categories.model.addHook('afterFind', (rows) => {
+      if (Array.isArray(rows)) loadedIds.push(...rows.map((row) => row.id));
+    });
+
+    const leaves = await categories.repository.find({
+      filter: { id: [5, 6] },
+      appends: ['parent(recursively=true)'],
+      sort: ['id'],
+    });
+
+    expect(leaves.map((leaf) => [leaf.parent.id, leaf.parent.parent.id, leaf.parent.parent.parent.id])).toEqual([
+      [3, 2, 1],
+      [4, 2, 1],
+    ]);
+    expect(loadedIds.filter((id) => id === 1)).toHaveLength(1);
+    expect(loadedIds.filter((id) => id === 2)).toHaveLength(1);
+  });
+
+  it('stops before higher afterFind notifications when a hook removes a parent edge', async () => {
+    const categories = db.collection({
+      name: 'redactedParentCategories',
+      fields: [{ type: 'belongsTo', name: 'parent', target: 'redactedParentCategories', foreignKey: 'parentId' }],
+    });
+    await db.sync();
+    await categories.model.bulkCreate(
+      Array.from({ length: 5 }, (_, index) => ({ id: index + 1, parentId: index === 0 ? null : index })),
+    );
+    const loadedIds: number[] = [];
+    categories.model.addHook('afterFind', (rows, options) => {
+      expect(options.hooks).toBe(true);
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        loadedIds.push(row.id);
+        if (row.id === 3) row.setDataValue('parentId', null);
+      }
+    });
+
+    const leaf = await categories.repository.findOne({ filterByTk: 5, appends: ['parent(recursively=true)'] });
+
+    expect(leaf.parent.parent.id).toBe(3);
+    expect(leaf.parent.parent.parent ?? null).toBeNull();
+    expect(loadedIds).not.toContain(1);
+    expect(loadedIds).not.toContain(2);
+  });
+
+  it('keeps null parent keys distinct from literal null and undefined string keys', async () => {
+    const categories = db.collection({
+      name: 'stringRootCategories',
+      autoGenId: false,
+      fields: [
+        { type: 'string', name: 'id', primaryKey: true },
+        { type: 'belongsTo', name: 'parent', target: 'stringRootCategories', foreignKey: 'parentId' },
+      ],
+    });
+    await db.sync();
+    await categories.model.bulkCreate([{ id: 'null' }, { id: 'undefined' }, { id: 'root' }]);
+    await categories.model.bulkCreate([
+      { id: 'one', parentId: 'null' },
+      { id: 'two', parentId: 'undefined' },
+      { id: 'three', parentId: 'root' },
+    ]);
+
+    const rows = await categories.repository.find({
+      filter: { id: ['one', 'two', 'three'] },
+      appends: ['parent(recursively=true)'],
+      sort: ['id'],
+    });
+
+    expect(rows.map((row) => [row.id, row.parent.id, row.parent.parent ?? null])).toEqual([
+      ['one', 'null', null],
+      ['three', 'root', null],
+      ['two', 'undefined', null],
+    ]);
+  });
+
+  it('loads recursive ancestors from the same transaction and keeps the default scope', async () => {
+    const categories = db.collection({
+      name: 'transactionCategories',
+      fields: [
+        { type: 'string', name: 'tenantId' },
+        { type: 'belongsTo', name: 'parent', target: 'transactionCategories', foreignKey: 'parentId' },
+      ],
+    });
+    await db.sync();
+    const transaction = await db.sequelize.transaction();
+    try {
+      await categories.model.bulkCreate(
+        [
+          { id: 1, tenantId: 'A' },
+          { id: 2, parentId: 1, tenantId: 'B' },
+          { id: 3, parentId: 2, tenantId: 'A' },
+          { id: 4, parentId: 3, tenantId: 'A' },
+          { id: 5, parentId: 4, tenantId: 'A' },
+        ],
+        { transaction },
+      );
+      categories.model.addScope('defaultScope', { where: { tenantId: 'A' } }, { override: true });
+      categories.model.addHook('beforeFindAfterOptions', (options) => {
+        expect(options.transaction).toBe(transaction);
+      });
+
+      const leaf = await categories.repository.findOne({
+        filterByTk: 5,
+        appends: ['parent(recursively=true)'],
+        transaction,
+      });
+
+      expect(leaf.parent.parent.id).toBe(3);
+      expect(leaf.parent.parent.parent ?? null).toBeNull();
+    } finally {
+      await transaction.rollback();
+    }
+  });
+
+  it.each(['named bind', 'array bind', 'named replacement', 'positional replacement'])(
+    'keeps %s parameters in recursive ancestor visibility',
+    async (kind) => {
+      const categories = db.collection({
+        name: 'parameterCategories',
+        fields: [
+          { type: 'string', name: 'tenantId' },
+          { type: 'belongsTo', name: 'parent', target: 'parameterCategories', foreignKey: 'parentId' },
+        ],
+      });
+      await db.sync();
+      await categories.model.bulkCreate(
+        Array.from({ length: 5 }, (_, index) => ({
+          id: index + 1,
+          parentId: index === 0 ? null : index,
+          tenantId: index === 1 ? 'B' : 'A',
+        })),
+      );
+      const parameters = {
+        'named bind': { placeholder: '$visible', bind: { visible: 'A' } },
+        'array bind': { placeholder: '$1', bind: ['A'] },
+        'named replacement': { placeholder: ':visible', replacements: { visible: 'A' } },
+        'positional replacement': { placeholder: '?', replacements: ['A'] },
+      }[kind];
+      const { placeholder, ...queryParameters } = parameters;
+
+      const leaf = await categories.repository.findOne({
+        ...queryParameters,
+        filterByTk: 5,
+        appends: ['parent(recursively=true)'],
+        include: [
+          {
+            association: 'parent',
+            required: false,
+            where: Sequelize.literal(`"parent"."tenantId" = ${placeholder}`),
+            options: { recursively: true },
+          },
+        ] as any,
+      });
+
+      expect(leaf.parent.parent.id).toBe(3);
+      expect(leaf.parent.parent.parent ?? null).toBeNull();
+    },
+  );
 
   it('completes recursive loading when the final frontier has no more ancestor keys', async () => {
     const categories = db.collection({

@@ -11,6 +11,7 @@ export class AdjacencyListRepository extends Repository {
     collection: Collection;
     foreignKey: string;
     targetKey: string;
+    deduplicate?: boolean;
   }) {
     const { collection, db, nodeIds } = options;
     const tableName = collection.quotedTableName();
@@ -24,7 +25,7 @@ export class AdjacencyListRepository extends Repository {
       SELECT ${q(targetKeyField)}, ${q(foreignKeyField)}
       FROM ${tableName}
       WHERE ${q(targetKeyField)} IN (${nodeIds.map((id) => db.sequelize.escape(id)).join(',')})
-      UNION ALL
+      ${options.deduplicate ? 'UNION' : 'UNION ALL'}
       SELECT t.${q(targetKeyField)}, t.${q(foreignKeyField)}
       FROM ${tableName} AS t
       INNER JOIN cte ON t.${q(targetKeyField)} = cte.${q(foreignKeyField)}

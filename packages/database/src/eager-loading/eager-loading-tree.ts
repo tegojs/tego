@@ -23,6 +23,7 @@ import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/appen
 import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
+import { loadRecursiveAncestors } from './recursive-ancestors';
 import {
   CapturedRootEligibilityQuery,
   ROOT_ELIGIBILITY_QUERY_CAPTURE,
@@ -1308,38 +1309,28 @@ export class EagerLoadingTree {
           // load parent instances recursively
           if (node.includeOption.recursively && instances.length > 0) {
             const targetKey = association.targetKey;
-            const parents = new Map(instances.map((instance) => [instance.get(targetKey), instance]));
-            const visited = new Set(parents.keys());
-            let pending = instances;
-            // Authorize each ancestor and let the ORM escape keys, including string primary keys.
-            const maxRecursiveDepth = 100;
-            let recursiveDepth = 0;
-            while (pending.length) {
-              const keys = [...new Set(pending.map((instance) => instance.get(foreignKey)))].filter(
-                (key) => key != null && !visited.has(key),
-              );
-              if (!keys.length) break;
-              if (recursiveDepth >= maxRecursiveDepth) {
-                throw new Error(`Recursive association loading exceeded ${maxRecursiveDepth} levels`);
-              }
-              recursiveDepth++;
-              keys.forEach((key) => visited.add(key));
-              pending = await node.model.findAll({
+            const parents = await loadRecursiveAncestors({
+              db: this.db,
+              collection,
+              association,
+              instances,
+              findOptions: {
                 ...queryParameters,
                 transaction,
-                where: { [Op.and]: [{ [targetKey]: keys }, associationWhere || {}] },
+                where: associationWhere,
                 attributes: node.attributes,
                 include: node.filterIncludes,
-              });
-              pending.forEach((instance) => parents.set(instance.get(targetKey), instance));
-            }
+              },
+            });
             for (const instance of instances) {
-              const path = new Set([instance.get(targetKey)]);
+              const path = new Set([String(instance.get(targetKey))]);
               let child = instance;
               while (child) {
-                const parent = parents.get(child.get(foreignKey));
-                if (!parent || path.has(parent.get(targetKey))) break;
-                path.add(parent.get(targetKey));
+                const parentKey = child.get(foreignKey);
+                if (parentKey == null) break;
+                const parent = parents.get(String(parentKey));
+                if (!parent || path.has(String(parent.get(targetKey)))) break;
+                path.add(String(parent.get(targetKey)));
                 const ancestor = node.model.build(lodash.omit(parent.dataValues, [association.as]), {
                   isNewRecord: false,
                   raw: true,
