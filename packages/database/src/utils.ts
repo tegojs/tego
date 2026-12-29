@@ -5,6 +5,7 @@ import { QueryTypes } from 'sequelize';
 import { AbstractQuery } from 'sequelize/lib/dialects/abstract/query';
 
 import Database from './database';
+import { preparePivotProjection } from './eager-loading/pivot-projection';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './eager-loading/positional-replacements';
 import { ROOT_ELIGIBILITY_QUERY_CAPTURE, RootEligibilityQueryCapture } from './eager-loading/root-eligibility-query';
 import { IdentifierError } from './errors/identifier-error';
@@ -92,6 +93,7 @@ export function patchSequelizeQueryInterface(db: Database) {
   const queryInterface = db.sequelize.getQueryInterface();
   const select = queryInterface.select;
   queryInterface.select = async function (model, tableName, options) {
+    preparePivotProjection(model, options, this.queryGenerator);
     let positionalReplacements = options?.[POSITIONAL_REPLACEMENTS];
     const queryCapture = options?.[ROOT_ELIGIBILITY_QUERY_CAPTURE];
     if (

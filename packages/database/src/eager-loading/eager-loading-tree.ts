@@ -22,6 +22,7 @@ import Database from '../database';
 import { appendChildCollectionNameAfterRepositoryFind } from '../listeners/append-child-collection-name-after-repository-find';
 import { OptionsParser } from '../options-parser';
 import SortParser from '../sort-parser';
+import { PIVOT_PROJECTION_ALIAS } from './pivot-projection';
 import { POSITIONAL_REPLACEMENTS, PositionalReplacements } from './positional-replacements';
 import { loadRecursiveAncestors } from './recursive-ancestors';
 import {
@@ -1360,6 +1361,7 @@ export class EagerLoadingTree {
 
           instances = await node.model.findAll({
             ...queryParameters,
+            [PIVOT_PROJECTION_ALIAS]: hasOneOptions.as,
             transaction,
             attributes: node.attributes,
             ...(associationWhere ? { where: associationWhere } : {}),
