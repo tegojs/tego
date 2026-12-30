@@ -1,6 +1,6 @@
 {
   "name": "@tachybase/actions",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "description": "",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
@@ -19,15 +19,15 @@
     "@tachybase/database": "workspace:*",
     "@tachybase/resourcer": "workspace:*",
     "@tachybase/utils": "workspace:*",
-    "koa": "^3.3.0",
+    "koa": "^2.16.2",
     "lodash": "4.17.21",
     "sequelize": "^6.37.8"
   },
   "devDependencies": {
-    "@types/koa": "^3.0.3",
+    "@types/koa": "^2.15.0",
     "@types/lodash": "^4.17.20",
     "koa-bodyparser": "^4.4.1",
-    "qs": "^6.17.1",
-    "supertest": "^7.3.2"
+    "qs": "^6.14.0",
+    "supertest": "^7.1.4"
   }
 }

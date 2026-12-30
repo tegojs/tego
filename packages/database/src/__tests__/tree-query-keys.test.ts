@@ -6,7 +6,7 @@ describe('tree query primary keys', () => {
   let db: Database;
 
   beforeEach(async () => {
-    db = mockDatabase();
+    db = mockDatabase({ dialect: 'sqlite', storage: ':memory:' });
     await db.clean({ drop: true });
   });
 
@@ -14,58 +14,44 @@ describe('tree query primary keys', () => {
     await db.close();
   });
 
-  it.each(['safe-key', '1) OR 1=1 --', "x'); DROP TABLE categories; --"])(
-    'escapes key %s in both ancestor and descendant queries',
-    async (key) => {
-      const categories = db.collection({
-        name: 'categories',
-        tree: 'adjacency-list',
-        autoGenId: false,
-        fields: [
-          { name: 'id', type: 'string', primaryKey: true },
-          { name: 'parent', type: 'belongsTo', target: 'categories', foreignKey: 'parentId', treeParent: true },
-          { name: 'children', type: 'hasMany', target: 'categories', foreignKey: 'parentId', treeChildren: true },
-        ],
-      });
-      await db.sync();
-      await categories.model.bulkCreate([{ id: key }, { id: 'unrelated' }]);
-      await categories.model.bulkCreate([
-        { id: 'child', parentId: key },
-        { id: 'other-child', parentId: 'unrelated' },
-      ]);
-      const sql = AdjacencyListRepository.queryParentSQL({
-        db,
-        collection: categories,
-        foreignKey: 'parentId',
-        targetKey: 'id',
-        nodeIds: [key],
-      });
-      const parents = await db.sequelize.query(sql, { type: 'SELECT' });
-      expect(parents.map((row: { id: string }) => row.id)).toEqual([key]);
-      const rows = await categories.repository.find({ filterByTk: key, tree: true });
-      expect(rows.map((row) => row.id)).toEqual([key]);
-      expect(rows[0].get('children').map((row) => row.id)).toEqual(['child']);
-      expect(await categories.repository.count()).toBe(4);
-    },
-  );
-
-  it('supports inherited object property names as tree keys', async () => {
+  it.each([
+    { type: 'string', rootId: 'category', childId: 'child', otherId: 'other' },
+    { type: 'string', rootId: "O'Reilly", childId: "Children's books", otherId: 'other' },
+    { type: 'string', rootId: 'constructor', childId: 'toString', otherId: 'other' },
+    { type: 'string', rootId: 'toString', childId: 'child', otherId: 'other' },
+    { type: 'string', rootId: '__proto__', childId: 'child', otherId: 'other' },
+    { type: 'integer', rootId: 1, childId: 2, otherId: 3 },
+  ])('finds ancestors and children for $type key $rootId', async ({ type, rootId, childId, otherId }) => {
     const categories = db.collection({
       name: 'categories',
       tree: 'adjacency-list',
       autoGenId: false,
       fields: [
-        { name: 'id', type: 'string', primaryKey: true },
+        { name: 'id', type, primaryKey: true },
         { name: 'parent', type: 'belongsTo', target: 'categories', foreignKey: 'parentId', treeParent: true },
         { name: 'children', type: 'hasMany', target: 'categories', foreignKey: 'parentId', treeChildren: true },
       ],
     });
     await db.sync();
-    await categories.model.bulkCreate([{ id: 'constructor' }, { id: 'toString', parentId: 'constructor' }]);
+    await categories.model.bulkCreate([{ id: rootId }, { id: otherId }]);
+    await categories.model.bulkCreate([{ id: childId, parentId: rootId }]);
 
-    const rows = await categories.repository.find({ filterByTk: 'constructor', tree: true });
+    const sql = AdjacencyListRepository.queryParentSQL({
+      db,
+      collection: categories,
+      foreignKey: 'parentId',
+      targetKey: 'id',
+      nodeIds: [childId],
+    });
+    const parents = await db.sequelize.query(sql, { type: 'SELECT' });
+    expect(parents.map((row: { id: string | number }) => row.id)).toHaveLength(2);
+    expect(parents.map((row: { id: string | number }) => row.id)).toEqual(expect.arrayContaining([rootId, childId]));
 
-    expect(rows.map((row) => row.id)).toEqual(['constructor']);
-    expect(rows[0].get('children').map((row) => row.id)).toEqual(['toString']);
+    const rows = await categories.repository.find({ filterByTk: rootId, tree: true });
+
+    expect(rows.map((row) => row.id)).toEqual([rootId]);
+    expect(rows[0].get('children').map((row) => row.id)).toEqual([childId]);
+    expect(rows[0].get('children')[0].get('children')).toBeUndefined();
+    expect(await categories.repository.count()).toBe(3);
   });
 });

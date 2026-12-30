@@ -30,6 +30,7 @@ import { CollectionFactory } from './collection-factory';
 import { CollectionGroupManager } from './collection-group-manager';
 import { ImporterReader, ImportFileExtension } from './collection-importer';
 import DatabaseUtils from './database-utils';
+import { preparePivotProjection } from './eager-loading/pivot-projection';
 import ReferencesMap from './features/references-map';
 import { referentialIntegrityCheck } from './features/referential-integrity-check';
 import { ArrayFieldRepository } from './field-repository/array-field-repository';
@@ -396,6 +397,10 @@ export class Database extends EventEmitter implements AsyncEmitter {
   }
 
   initListener() {
+    this.on('beforeFindAfterOptions', (options) => {
+      preparePivotProjection(options.model, options, this.sequelize.getQueryInterface().queryGenerator);
+    });
+
     this.on('afterConnect', async (client) => {
       if (this.inDialect('postgres')) {
         await client.query('SET search_path = public');

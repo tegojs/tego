@@ -7,23 +7,15 @@ import { execa, ExecaChildProcess } from 'execa';
 const require = createRequire(import.meta.url);
 const term = require('terminal-kit').terminal;
 
-type UiOptions = {
-  inspect: boolean | number;
-  port: number;
-  dbSync: boolean;
-};
-
-type MouseEventData = Record<string, unknown>;
-
 export default (cli: Command) => {
   cli.command('ui').action(async () => {
-    const DEFAULTS: UiOptions = {
+    const DEFAULTS = {
       inspect: false,
       port: 3000,
       dbSync: false,
     };
     let proc: ExecaChildProcess;
-    let opts: UiOptions = { ...DEFAULTS };
+    let opts = { ...DEFAULTS };
     let mouseEnabled = false;
     let logLines: string[] = [];
     let scrollPos = 0;
@@ -61,17 +53,12 @@ export default (cli: Command) => {
     }
 
     function startProc() {
-      const serverTsconfigPath = process.env.SERVER_TSCONFIG_PATH;
-      if (!serverTsconfigPath) {
-        throw new Error('SERVER_TSCONFIG_PATH is required to start the dev server');
-      }
-
       const args = [
         'watch',
         ...(opts.inspect ? [`--inspect=${opts.inspect === true ? 9229 : opts.inspect}`] : []),
         '--ignore=./storage/plugins/**',
         '--tsconfig',
-        serverTsconfigPath,
+        process.env.SERVER_TSCONFIG_PATH,
         '-r',
         'tsconfig-paths/register',
         `${process.env.APP_SERVER_ROOT}/src/index.ts`,
@@ -132,7 +119,7 @@ export default (cli: Command) => {
     draw();
     startProc();
 
-    const onMouse = (name: string, _data: MouseEventData) => {
+    const onMouse = (name, data) => {
       if (name === 'MOUSE_WHEEL_UP') {
         scrollPos = Math.max(0, scrollPos - 1);
       }
@@ -157,7 +144,7 @@ export default (cli: Command) => {
     }
 
     term.grabInput({ mouse: 'motion' });
-    term.on('key', async (name: string, _matches: string[], _data: unknown) => {
+    term.on('key', async (name, matches, data) => {
       log(`[DEBUG] ${name}`);
       if (name === 'CTRL_L') {
         toggleMouse();
@@ -181,7 +168,7 @@ export default (cli: Command) => {
       term.moveTo('tegod> '.length + 1, term.height);
       term.inputField(
         { cancelable: true, autoComplete: ['exit', 'restart', 'setup', 'help', 'exit', 'togglemouse'] },
-        async (_err: Error | undefined, value: string | undefined) => {
+        async (err, value) => {
           if (value !== undefined) {
             await handleCommand(value);
           }

@@ -1,6 +1,6 @@
 {
   "name": "@tachybase/evaluators",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "description": "",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
@@ -37,7 +37,7 @@
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
   "dependencies": {
-    "@formulajs/formulajs": "4.6.1",
+    "@formulajs/formulajs": "4.5.3",
     "@tachybase/utils": "workspace:*",
     "lodash": "4.17.21",
     "mathjs": "15.2.0"

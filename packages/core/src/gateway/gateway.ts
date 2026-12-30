@@ -369,7 +369,6 @@ export class Gateway extends EventEmitter {
 
     program
       .allowUnknownOption()
-      .allowExcessArguments()
       .option('-s, --silent')
       .option('-p, --port [post]')
       .option('-h, --host [host]')

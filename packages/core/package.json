@@ -1,6 +1,6 @@
 {
   "name": "@tego/core",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
     "url": "https://github.com/tegojs/tego/issues"
@@ -31,10 +31,10 @@
     "@types/ini": "^4.1.1",
     "async-mutex": "^0.5.0",
     "axios": "0.29.0",
-    "commander": "^15.1.0",
-    "compression": "^1.8.2",
-    "cron-parser": "^5.10.7",
-    "dayjs": "1.11.23",
+    "commander": "^9.5.0",
+    "compression": "^1.8.1",
+    "cron-parser": "^5.5.0",
+    "dayjs": "1.11.13",
     "decompress": "4.2.1",
     "execa": "^5.1.1",
     "fast-glob": "^3.3.3",
@@ -42,29 +42,29 @@
     "glob": "11.0.0",
     "i18next": "23.16.8",
     "ini": "^5.0.0",
-    "koa": "^3.3.0",
+    "koa": "^2.16.2",
     "koa-bodyparser": "^4.4.1",
     "koa-compose": "^4.1.0",
     "lodash": "^4.17.21",
     "nanoid": "3.3.8",
-    "qs": "^6.17.1",
+    "qs": "^6.14.0",
     "semver": "7.8.6",
     "serve-handler": "^6.1.6",
-    "winston": "^3.19.0",
-    "ws": "^8.23.1",
-    "xpipe": "^1.0.9"
+    "winston": "^3.17.0",
+    "ws": "^8.18.3",
+    "xpipe": "^1.0.8"
   },
   "devDependencies": {
     "@types/fs-extra": "11.0.4",
-    "@types/koa": "^3.0.3",
+    "@types/koa": "^2.15.0",
     "@types/koa__cors": "^5.0.0",
     "@types/koa-bodyparser": "^4.3.12",
     "@types/koa-compose": "3.2.8",
     "@types/lodash": "4.17.20",
-    "@types/qs": "^6.15.1",
+    "@types/qs": "^6.14.0",
     "@types/semver": "^7.8.0",
     "@types/serve-handler": "^6.1.4",
-    "@types/ws": "^8.18.2",
-    "supertest": "^7.3.2"
+    "@types/ws": "^8.18.1",
+    "supertest": "^7.1.4"
   }
 }

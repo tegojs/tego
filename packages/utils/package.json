@@ -1,6 +1,6 @@
 {
   "name": "@tachybase/utils",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
     "url": "https://github.com/tegojs/tego/issues"
@@ -38,7 +38,7 @@
   "dependencies": {
     "@hapi/topo": "^6.0.2",
     "@rc-component/mini-decimal": "^1.1.4",
-    "dayjs": "1.11.23",
+    "dayjs": "1.11.13",
     "dedupe": "^3.0.3",
     "deepmerge": "^4.3.1",
     "graphlib": "^2.1.8",

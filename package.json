@@ -1,6 +1,6 @@
 {
   "name": "tego",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "private": true,
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
@@ -41,12 +41,12 @@
     ]
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.3.0",
+    "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^21.2.4",
     "@commitlint/prompt-cli": "^19.8.1",
     "@ianvs/prettier-plugin-sort-imports": "^4.7.0",
     "@inquirer/prompts": "^7.8.6",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.55.0",
     "@tachybase/test": "workspace:*",
     "@tego/devkit": "workspace:*",
     "@types/node": "20.17.10",
@@ -54,12 +54,12 @@
     "@vitest/coverage-v8": "3.2.4",
     "husky": "^9.1.7",
     "lint-staged": "^16.2.4",
-    "oxlint": "^1.96.0",
+    "oxlint": "^1.16.0",
     "prettier": "^3.6.2",
     "prettier-plugin-packagejson": "^2.5.19",
     "prettier-plugin-sort-json": "^4.1.1",
     "prettier-plugin-sql": "^0.19.2",
-    "pretty-format": "^30.5.1",
+    "pretty-format": "^30.0.5",
     "pretty-quick": "^4.2.2",
     "react": "~18.3.1",
     "react-dom": "~18.3.1",

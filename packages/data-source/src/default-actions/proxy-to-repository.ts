@@ -1,5 +1,3 @@
-import { utils } from '@tachybase/actions';
-
 import lodash from 'lodash';
 
 import { DataSource } from '../data-source';
@@ -9,13 +7,7 @@ export function proxyToRepository(paramKeys: string[] | ((ctx: any) => object), 
   return async function (ctx, next) {
     const repository = getRepositoryFromParams(ctx);
     const callObj =
-      typeof paramKeys === 'function'
-        ? paramKeys(ctx)
-        : {
-            ...lodash.pick(ctx.action.params, paramKeys),
-            ...(repositoryMethod === 'findOne' ? utils.repositoryQueryOptions(ctx) : {}),
-            context: ctx,
-          };
+      typeof paramKeys === 'function' ? paramKeys(ctx) : { ...lodash.pick(ctx.action.params, paramKeys), context: ctx };
     const dataSource: DataSource = ctx.dataSource;
 
     if (!repository[repositoryMethod]) {

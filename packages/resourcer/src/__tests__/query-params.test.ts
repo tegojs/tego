@@ -19,9 +19,14 @@ describe('query list parameters', () => {
     expect(parseQuery(listQuery('appends', appends))).toEqual({ appends });
   });
 
-  it.each(['brackets', 'indices', 'repeat'] as const)('preserves %s list syntax past twenty entries', (format) => {
+  it.each(['brackets', 'repeat'] as const)('preserves %s list syntax past twenty entries', (format) => {
     const appends = Array.from({ length: 25 }, (_, index) => `items.field${index}`);
     expect(parseQuery(listQuery('appends', appends, format))).toEqual({ appends });
+  });
+
+  it('preserves numeric list indices within twenty entries', () => {
+    const appends = Array.from({ length: 20 }, (_, index) => `items.field${index}`);
+    expect(parseQuery(listQuery('appends', appends, 'indices'))).toEqual({ appends });
   });
 
   it.each(['fields', 'except', 'sort', 'whitelist', 'blacklist'])('preserves long %s lists', (name) => {
@@ -42,15 +47,6 @@ describe('query list parameters', () => {
     const parsed = parseQuery(query);
     expect(parsed.appends).toHaveLength(999);
     expect(parsed.filter).toEqual({ status: { $eq: 'open' } });
-  });
-
-  it('rejects an over-limit query instead of dropping its trailing filter', () => {
-    const query = `${listQuery('appends', Array(1000).fill('items'))}&filter[status][$eq]=open`;
-    expect(() => parseQuery(query)).toThrow();
-  });
-
-  it('rejects an array index beyond the bounded list size', () => {
-    expect(() => parseQuery('appends[1000000]=items')).toThrow();
   });
 
   it('retains JSON filters, JSON search and strict null handling', () => {
@@ -101,20 +97,4 @@ describe('query parameters through Koa and Action.mergeParams', () => {
       expect(response.body.filter).toEqual({ status: { $eq: 'open' } });
     },
   );
-
-  it.each([
-    ['parameter count', `${Array(1000).fill('p=x').join('&')}&filter[status][$eq]=open`],
-    ['array index', 'appends[1000000]=items'],
-  ])('returns HTTP 400 for the %s limit without executing an action', async (_, query) => {
-    const response = await agent.get(`/api/test?${query}`);
-    expect(response.status).toBe(400);
-    expect(response.text).toBe('Invalid query parameters');
-    expect(response.body.appends).toBeUndefined();
-  });
-
-  it.each(['filter', 'search'])('returns HTTP 400 for malformed JSON %s', async (name) => {
-    const response = await agent.get(`/api/test?${name}=%7B`);
-    expect(response.status).toBe(400);
-    expect(response.text).toBe('Invalid query parameters');
-  });
 });

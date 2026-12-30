@@ -17,4 +17,10 @@ describe('createExternal', () => {
     expect(external('C:/workspace/plugin-extra/src/index.ts')).toBe(true);
     expect(external('@scope/package')).toBe(true);
   });
+
+  it.runIf(process.platform === 'win32')('compares Windows local paths without case sensitivity', () => {
+    const external = createExternal('C:\\workspace\\plugin');
+
+    expect(external('c:/WORKSPACE/plugin/src/index.ts?raw')).toBe(false);
+  });
 });

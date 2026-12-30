@@ -1,6 +1,6 @@
 {
   "name": "@tachybase/logger",
-  "version": "1.6.33",
+  "version": "1.6.26",
   "description": "logging library",
   "homepage": "https://github.com/tegojs/tego#readme",
   "bugs": {
@@ -16,10 +16,10 @@
   "types": "./lib/index.d.ts",
   "dependencies": {
     "@tachybase/globals": "workspace:*",
-    "chalk": "^6.0.1",
+    "chalk": "^4.1.2",
     "lodash": "^4.17.21",
     "triple-beam": "^1.4.1",
-    "winston": "^3.19.0",
+    "winston": "^3.17.0",
     "winston-daily-rotate-file": "^5.0.0",
     "winston-transport": "^4.9.0"
   }

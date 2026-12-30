@@ -798,6 +798,16 @@ export class Application extends EventEmitter implements AsyncEmitter {
         error,
       });
     } finally {
+      const _actionCommand = this._actionCommand;
+      if (_actionCommand) {
+        const options = _actionCommand['options'];
+        _actionCommand['_optionValues'] = {};
+        _actionCommand['_optionValueSources'] = {};
+        _actionCommand['options'] = [];
+        for (const option of options) {
+          _actionCommand.addOption(option);
+        }
+      }
       this._actionCommand = null;
       this.activatedCommand = null;
     }

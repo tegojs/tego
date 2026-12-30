@@ -11,7 +11,6 @@ export class AdjacencyListRepository extends Repository {
     collection: Collection;
     foreignKey: string;
     targetKey: string;
-    deduplicate?: boolean;
   }) {
     const { collection, db, nodeIds } = options;
     const tableName = collection.quotedTableName();
@@ -25,7 +24,7 @@ export class AdjacencyListRepository extends Repository {
       SELECT ${q(targetKeyField)}, ${q(foreignKeyField)}
       FROM ${tableName}
       WHERE ${q(targetKeyField)} IN (${nodeIds.map((id) => db.sequelize.escape(id)).join(',')})
-      ${options.deduplicate ? 'UNION' : 'UNION ALL'}
+      UNION ALL
       SELECT t.${q(targetKeyField)}, t.${q(foreignKeyField)}
       FROM ${tableName} AS t
       INNER JOIN cte ON t.${q(targetKeyField)} = cte.${q(foreignKeyField)}
@@ -95,17 +94,18 @@ export class AdjacencyListRepository extends Repository {
 
     const childInstances = await super.find(findChildrenOptions);
 
-    const nodeMap = new Map<string, any[]>();
+    const nodeMap = Object.create(null);
 
     childInstances.forEach((node) => {
-      const key = String(node[foreignKey]);
-      const children = nodeMap.get(key) || [];
-      children.push(node);
-      nodeMap.set(key, children);
+      if (!nodeMap[`${node[foreignKey]}`]) {
+        nodeMap[`${node[foreignKey]}`] = [];
+      }
+
+      nodeMap[`${node[foreignKey]}`].push(node);
     });
 
     function buildTree(parentId) {
-      const children = nodeMap.get(String(parentId));
+      const children = nodeMap[parentId];
 
       if (!children) {
         return [];

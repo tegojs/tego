@@ -2,11 +2,11 @@ import { literal, Utils } from 'sequelize';
 
 export const PIVOT_PROJECTION_ALIAS = Symbol('eagerLoadingPivotProjectionAlias');
 
-// Run after finder hooks and field mapping, when include metadata already records
-// the attributes needed to build the pivot model. Only SQL result names change.
+// Preserve the validated include metadata; only shorten SQL result names.
+// 保留校验后的关联元数据，仅缩短 SQL 结果列名。
 export function preparePivotProjection(model, options, queryGenerator) {
   const pivotAlias = options?.[PIVOT_PROJECTION_ALIAS];
-  if (!pivotAlias) return;
+  if (pivotAlias !== '_pivot_') return;
 
   const include = options.include?.find((item) => item.as === pivotAlias);
   if (!include?.attributes?.length) return;
@@ -22,7 +22,6 @@ export function preparePivotProjection(model, options, queryGenerator) {
 
   let nextAlias = 0;
   include.attributes = include.attributes.map((attribute) => {
-    // Literal projections already supply their own result names.
     if (attribute instanceof Utils.Literal) return attribute;
     const [column, name] = Array.isArray(attribute) ? attribute : [attribute, attribute];
     const resultName = `${pivotAlias}.${name}`;

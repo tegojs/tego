@@ -1,16 +1,11 @@
 import Database from '../database';
 
-const setRowAttribute = (row, attribute, value) => {
-  if (typeof row.set === 'function') {
+const setRowAttribute = (row, attribute, value, raw) => {
+  if (raw) {
+    row[attribute] = value;
+  } else {
     row.set(attribute, value, { raw: true });
   }
-
-  Object.defineProperty(row, attribute, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
 };
 
 export const appendChildCollectionNameAfterRepositoryFind = (db: Database) => {
@@ -19,9 +14,9 @@ export const appendChildCollectionNameAfterRepositoryFind = (db: Database) => {
       const collection = db.getCollection(findOptions.targetCollection);
 
       for (const row of data) {
-        setRowAttribute(row, '__collection', collection.name);
-        setRowAttribute(row, '__schemaName', collection.collectionSchema());
-        setRowAttribute(row, '__tableName', collection.model.tableName);
+        setRowAttribute(row, '__collection', collection.name, findOptions.raw);
+        setRowAttribute(row, '__schemaName', collection.collectionSchema(), findOptions.raw);
+        setRowAttribute(row, '__tableName', collection.model.tableName, findOptions.raw);
       }
 
       return;
@@ -51,7 +46,7 @@ export const appendChildCollectionNameAfterRepositoryFind = (db: Database) => {
 
         const rowCollectionName = rowCollection.name;
 
-        setRowAttribute(row, '__collection', rowCollectionName);
+        setRowAttribute(row, '__collection', rowCollectionName, findOptions.raw);
       }
     }
   };

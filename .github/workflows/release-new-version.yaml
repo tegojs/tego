@@ -85,7 +85,14 @@ jobs:
               minor=$((minor + 1))
               patch=0
             else
-              patch=$((patch + 1))
+              # 避免回退后的版本号与同一 major.minor 下已发布的正式标签冲突
+              while IFS= read -r tag; do
+                tag_patch="${tag#v$major.$minor.}"
+                if [[ "$tag_patch" =~ ^[0-9]+$ ]] && ((10#$tag_patch > 10#$patch)); then
+                  patch="$tag_patch"
+                fi
+              done < <(git tag --list "v$major.$minor.*")
+              patch=$((10#$patch + 1))
             fi
 
             version="$major.$minor.$patch"
