@@ -387,8 +387,8 @@ importers:
         specifier: 11.0.0
         version: 11.0.0
       i18next:
-        specifier: 23.16.8
-        version: 23.16.8
+        specifier: 27.2.17
+        version: 27.2.17(typescript@5.9.2)
       ini:
         specifier: ^5.0.0
         version: 5.0.0
@@ -992,8 +992,8 @@ importers:
         specifier: ^5.1.1
         version: 5.1.1
       i18next:
-        specifier: 23.16.8
-        version: 23.16.8
+        specifier: 27.2.17
+        version: 27.2.17(typescript@5.9.2)
       jsonwebtoken:
         specifier: 8.5.1
         version: 8.5.1
@@ -1174,8 +1174,8 @@ importers:
         specifier: 20.17.10
         version: 20.17.10
       i18next:
-        specifier: 23.16.8
-        version: 23.16.8
+        specifier: 27.2.17
+        version: 27.2.17(typescript@5.9.2)
 
 packages:
 
@@ -5283,8 +5283,14 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  i18next@23.16.8:
-    resolution: {integrity: sha512-06r/TitrM88Mg5FdUXAKL96dJMzgqLE5dv3ryBAra4KCwD9mJ4ndOTS95ZuymIGoE+2hzfdaMak2X11/es7ZWg==}
+  i18next@27.2.17:
+    resolution: {integrity: sha512-VZAEDI25uGsPVmOAeYk8a29XSGmTrJEP83ajqUNXWO301xSAV7/tWMcobE3nkPnI74dZtyo+f7qBLxHCQJYF1w==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      typescript: ^5 || ^6 || ^7
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
   iconv-lite@0.4.24:
     resolution: {integrity: sha512-v3MXnZAcvnywkTUEZomIActle7RXXeedOR31wwl7VlyoXO4Qi9arvSenNQWne1TcRwhCL1HwLI21bEqdpj8/rA==}
@@ -12804,9 +12810,9 @@ snapshots:
 
   husky@9.1.7: {}
 
-  i18next@23.16.8:
-    dependencies:
-      '@babel/runtime': 7.28.2
+  i18next@27.2.17(typescript@5.9.2):
+    optionalDependencies:
+      typescript: 5.9.2
 
   iconv-lite@0.4.24:
     dependencies:
